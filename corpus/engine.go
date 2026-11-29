@@ -162,6 +162,7 @@ func (e *Engine) Init(conn *sqlite.Conn) error {
 	if err != nil {
 		return fmt.Errorf("failed to load model: %w", err)
 	}
+	log.Println("AI model using cache:", e.config.Cache)
 
 	e.tok = tok
 	e.mdl = mdl

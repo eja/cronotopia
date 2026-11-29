@@ -56,7 +56,7 @@ func main() {
 	flag.StringVar(&options.aiModel, "ai-model", "Qwen3-Embedding-0.6B-Q8_0", "Model identifier")
 	flag.StringVar(&options.aiModelPrefixSave, "ai-model-prefix-save", "", "Prefix for passage embeddings")
 	flag.StringVar(&options.aiModelPrefixSearch, "ai-model-prefix-search", "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ", "Prefix for query embeddings")
-	flag.BoolVar(&options.aiCache, "ai-cache", false, "Keep model weights cached in RAM")
+	flag.BoolVar(&options.aiCache, "ai-cache", true, "Keep model weights cached in RAM")
 
 	flag.IntVar(&options.threads, "threads", 0, "Number of CPU threads to use (0 = auto)")
 	flag.StringVar(&options.webHost, "web-host", "127.0.0.1", "Web API server host")

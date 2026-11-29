@@ -329,6 +329,7 @@ func (s *Server) Routes() http.Handler {
 		_ = json.NewEncoder(w).Encode(results)
 	}
 
+	mux.HandleFunc("/api", handleUnifiedSearch)
 	mux.HandleFunc("/api/search", handleUnifiedSearch)
 	mux.HandleFunc("/api/article", handleUnifiedSearch)
 	mux.HandleFunc("/api/settings", s.handleSettings)
