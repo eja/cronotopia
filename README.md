@@ -16,17 +16,17 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 
 *   **`acta`:** The 4D Spatiotemporal Knowledge Graph. Ingests Wikidata dumps, manages entities, computes Julian day calendar mathematics, builds geospatial R\*Tree indices, and executes space-time event queries.
 *   **`atlas`:** Cartographic substrate. Manages vector map tiles (PMTiles), raster elevation heightmaps (NOAA ETOPO DEM), MVT Protocol Buffer parsing, and geometric calculations (Haversine distance, bounding boxes, tile coordinates).
-*   **`corpus`:** Encyclopedic text and semantic search. Manages Wikipedia articles, SQLite FTS5 full-text indices, GGUF model ingestion, native transformer inference (Qwen3), vector embeddings, Approximate Nearest Neighbor (ANN) clustering, and Reciprocal Rank Fusion (RRF) hybrid search.
+*   **`corpus`:** Encyclopedic text and semantic search. Manages Wikipedia articles, structured sections, SQLite FTS5 full-text indices, GGUF model ingestion, native transformer inference (Qwen3), vector embeddings, Approximate Nearest Neighbor (ANN) clustering, and Reciprocal Rank Fusion (RRF) hybrid search.
 *   **`media`:** Primary document archives. Stores and streams paginated books and interactive musical scores (MusicXML) with HTTP byte-range request support.
 *   **`vfs`:** Transparent, zero-extraction, random-access virtual file system for seekable compressed Zstandard (`.zst`) SQLite files.
-*   **`web`:** Standalone web presentation and API layer. Embeds frontend assets (MapLibre GL, alphaTab, fonts), provides unified REST endpoints, and exposes the Model Context Protocol (MCP) server.
+*   **`web`:** Standalone web presentation and API layer. Embeds frontend assets (MapLibre GL, alphaTab, fonts), dynamically detects database capabilities, adapts UI layouts accordingly (including mapless mode), provides unified REST endpoints, and exposes the Model Context Protocol (MCP) server.
 *   **`cmd`:** Minimal command-line interface entrypoint.
 
 ## Key Features
 
 *   **100% Offline & Zero-Dependency:** Operates without network access once databases are populated. Self-contained Go binary with embedded web assets.
 *   **Flexible Storage Architecture (Monolithic or Modular):**
-    *   **Single-File Operation:** All tables (entities, corpus, vectors, GGUF tensors, map tiles, elevation rasters, media) can live in a single `.db` file.
+    *   **Single-File Operation:** All tables (entities, articles, sections, vectors, GGUF tensors, map tiles, elevation rasters, media) can live in a single `.db` file.
     *   **Modular Storage (`--db-add`):** Attach specialized read-only satellite databases (`.db` or `.zst`) at startup via `--db-add`. Database roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`) are **automatically detected** from table signatures.
     *   **Transparent Zstandard (`.zst`) Compression:** Zero-extraction, random-access querying directly from seekable compressed (`.zst`) files for the primary database or any attached database.
 *   **Media Delivery & Visualization:**
@@ -35,7 +35,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
     *   **HTTP Range Requests:** The media API supports `Range: bytes=` headers for efficient streaming and offset-based access.
 *   **Data Ingestion Pipelines:**
     *   **Wikidata:** Parallel streaming ingestion of large Wikidata JSON dumps extracting temporal events, coordinates, and entity links.
-    *   **Wikipedia:** Ingestion of Wikipedia Enterprise HTML dumps into structured sections indexed with SQLite FTS5.
+    *   **Wikipedia:** Ingestion of Wikipedia Enterprise HTML dumps into structured sections and articles indexed with SQLite FTS5.
     *   **PMTiles:** Ingestion of vector map tiles up to configurable zoom levels.
     *   **NOAA ETOPO:** Ingestion of ETOPO GeoTIFF elevation rasters into Terrarium-encoded PNG elevation tiles for 3D terrain and dynamic contour generation.
     *   **Media:** Ingestion of external media databases (books, scores).
@@ -52,8 +52,9 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
     *   Serves vector tiles and Terrarium elevation tiles.
     *   Embedded MapLibre GL frontend with 3D terrain, hillshading, contours, cluster spiderfication, and layer toggles (3D elevation, contours, buildings, roads, labels).
     *   Direct extraction of vector feature geometries, centroids, and bounding boxes via map APIs.
+    *   Graceful fallback to a full-width reading and search interface when map tiles are omitted.
 *   **Interactive Database Shell:** Built-in interactive SQLite terminal.
-*   **Model Context Protocol (MCP):** Native `/mcp` endpoint exposing historical, semantic, media, and vector map tools over JSON-RPC 2.0 (POST) and Server-Sent Events (GET).
+*   **Model Context Protocol (MCP):** Native `/mcp` endpoint dynamically exposing historical, semantic, media, and vector map tools over JSON-RPC 2.0 (POST) and Server-Sent Events (GET) based on active database capabilities.
 
 ## Installation
 
@@ -237,6 +238,38 @@ The web UI will be available at `http://localhost:35248`.
 
 ## REST API Reference
 
+### Server Settings & Capabilities: `GET /api/settings`
+
+Returns detected database capabilities, active search modes, and map configuration (when vector map tiles are present). Used by the frontend and clients to adapt features dynamically.
+
+```bash
+curl "http://localhost:35248/api/settings"
+```
+
+**Response Example:**
+```json
+{
+  "capabilities": {
+    "acta": true,
+    "lexical": true,
+    "semantic": true,
+    "map": true,
+    "elevation": true,
+    "media": true
+  },
+  "modes": ["hybrid", "entity", "lexical", "semantic", "media"],
+  "map": {
+    "min_zoom": 0,
+    "max_zoom": 14,
+    "center_lng": 12.4922,
+    "center_lat": 41.8902,
+    "zoom": 4
+  }
+}
+```
+
+---
+
 ### Unified Search: `/api/search`
 
 Searches across historical events, entity labels, Wikipedia sections, and media items.
@@ -246,7 +279,7 @@ Searches across historical events, entity labels, Wikipedia sections, and media 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
 | `query` | string | Text search query. |
-| `mode` | string | Search mode: `hybrid` (default: RRF blend), `entity` (title/label FTS), `lexical` (section BM25), or `semantic` (vector similarity). |
+| `mode` | string | Search mode: `hybrid` (default: RRF blend), `entity` (title/label FTS), `lexical` (section BM25), `semantic` (vector similarity), or `media` (title/author match). |
 | `latitude` | float | Center latitude for geographic restriction. |
 | `longitude` | float | Center longitude for geographic restriction. |
 | `radius` | float | Search radius in kilometers (default: `100.0`). |
@@ -262,14 +295,18 @@ Searches across historical events, entity labels, Wikipedia sections, and media 
 *   `L`: Lexical full-text match in article body (BM25).
 *   `S`: Semantic embedding match.
 *   `H`: Hybrid multi-signal match (RRF fusion).
+*   `M`: Media match (books, musical scores).
 
-**Example:**
+**Examples:**
 ```bash
 # Search events around Alexandria in 48 BCE
 curl "http://localhost:35248/api/search?latitude=31.2001&longitude=29.9187&radius=50&year=-48"
 
 # Hybrid text and geographic search
 curl "http://localhost:35248/api/search?query=Archimedes&latitude=37.0755&longitude=15.2866"
+
+# Search media archives for titles or authors
+curl "http://localhost:35248/api/search?query=Bach&mode=media"
 ```
 
 ---
@@ -279,12 +316,13 @@ curl "http://localhost:35248/api/search?query=Archimedes&latitude=37.0755&longit
 Retrieves full structured sections, coordinates, timestamps, and attached media for an entity or article.
 
 **Query Parameters:**
-*   `id`: Wikidata QID integer (e.g. `8467` for Q8467) or Wikipedia article ID.
-*   `entity_id`: Filter specifically by Wikidata entity ID.
-*   `article_id`: Filter specifically by Wikipedia article ID.
+*   `id`: Wikipedia article ID or Wikidata QID integer (e.g. `8467` for Q8467).
+*   `article_id`: Specifically filter by Wikipedia article ID.
+*   `entity_id`: Specifically filter by Wikidata QID integer.
 
 ```bash
 curl "http://localhost:35248/api/article?id=8467"
+curl "http://localhost:35248/api/article?article_id=10524"
 ```
 
 ---
@@ -312,10 +350,10 @@ curl -i "http://localhost:35248/api/media?id=42&offset=0&length=50000"
 
 ### Map Metadata, Tiles & Feature Extraction
 
-#### 1. Map Metadata: `GET /api/map`
-Returns center coordinates, default zoom, and bounds from the database configuration:
+#### 1. Map Configuration & Capabilities: `GET /api/settings`
+Default map center coordinates, bounds, and zoom levels are retrieved via the settings endpoint:
 ```bash
-curl "http://localhost:35248/api/map"
+curl "http://localhost:35248/api/settings"
 ```
 
 #### 2. Vector Tile: `GET /tiles/{z}/{x}/{y}.pbf`
@@ -346,29 +384,32 @@ curl "http://localhost:35248/api/map?id=1234567:buildings&latitude=41.8902&longi
 
 ## Model Context Protocol (MCP)
 
-Cronotopia exposes a standard Model Context Protocol endpoint at `/mcp` supporting both JSON-RPC 2.0 via HTTP POST and persistent Server-Sent Events via HTTP GET.
+Cronotopia exposes a standard Model Context Protocol endpoint at `/mcp` supporting both JSON-RPC 2.0 via HTTP POST and persistent Server-Sent Events via HTTP GET. Available tools are dynamically registered based on the capabilities of attached databases.
 
 ### Exposed MCP Tools
 
-1.  **`search_events`**
+1.  **`search_events`** *(Enabled if Acta tables are present)*
     *   Find historical events around given coordinates, radius, and year.
     *   *Parameters:* `latitude` (number), `longitude` (number), `radius` (number, default: 50), `year` (int), `limit` (int, default: 20).
-2.  **`search_knowledge`**
-    *   Perform lexical, entity label, semantic, or hybrid search over Wikipedia articles and Wikidata entities.
-    *   *Parameters:* `query` (string), `mode` (`"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`), `limit` (int, default: 10).
-3.  **`get_article`**
-    *   Retrieve full Wikipedia article sections by ID or Wikidata QID integer.
-    *   *Parameters:* `id` (int).
-4.  **`get_media`**
+2.  **`search_knowledge`** *(Enabled if Search modes are available)*
+    *   Perform lexical, entity label, semantic, hybrid, or media search over Wikipedia articles, Wikidata entities, and media archives.
+    *   *Parameters:* `query` (string), `mode` (string: `"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`, or `"media"` depending on active capabilities), `limit` (int, default: 10).
+3.  **`get_article`** *(Enabled if Lexical or Acta tables are present)*
+    *   Retrieve full Wikipedia article sections by Wikipedia article ID or Wikidata QID integer.
+    *   *Parameters:* `id` (int, optional), `article_id` (int, optional), `entity_id` (int, optional).
+4.  **`search_media`** *(Enabled if Media tables are present)*
+    *   Search media items (books, scores) by title or author.
+    *   *Parameters:* `query` (string), `limit` (int, default: 20).
+5.  **`get_media`** *(Enabled if Media tables are present)*
     *   Retrieve media content (e.g. book or score) by media ID with optional offset and length.
     *   *Parameters:* `id` (int), `offset` (int, optional), `length` (int, optional).
-5.  **`get_map_config`**
+6.  **`get_map_config`** *(Enabled if Map tiles are present)*
     *   Retrieve default center coordinates and min/max available zoom levels.
     *   *Parameters:* None.
-6.  **`get_map_centroids`**
+7.  **`get_map_centroids`** *(Enabled if Map tiles are present)*
     *   Retrieve centroids, bounding boxes, and metadata of vector map features (roads, buildings, water, places, POIs) within a radius.
     *   *Parameters:* `latitude` (number), `longitude` (number), `radius` (number, default: 1000), `zoom` (int), `limit` (int, default: 50).
-7.  **`get_map_feature`**
+8.  **`get_map_feature`** *(Enabled if Map tiles are present)*
     *   Retrieve a specific map feature with its full geometry coordinates and properties by ID around a given location.
     *   *Parameters:* `id` (string), `latitude` (number), `longitude` (number), `radius` (number, default: 1000), `zoom` (int).
 
@@ -384,4 +425,3 @@ Cronotopia exposes a standard Model Context Protocol endpoint at `/mcp` supporti
 *   **[MapLibre GL](https://maplibre.org/):** Client-side vector map renderer and 3D terrain engine.
 *   **[SQLite](https://www.sqlite.org/):** Embedded storage engine.
 *   **[Qwen Team](https://github.com/QwenLM):** Base embedding model architecture.
-
