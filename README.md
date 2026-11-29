@@ -224,7 +224,7 @@ The web UI will be available at `http://localhost:35248`.
 | `--ai-sync` | `false` | Generate vector embeddings and ANN index, then exit. |
 | `--ai-ann` | `true` | Generate ANN clustered index during embedding sync. |
 | `--ai-ann-size` | `64` | MRL Matryoshka dimension for ANN clustering. |
-| `--ai-cache` | `false` | Cache GGUF model weights in memory instead of reading per-layer. |
+| `--ai-cache` | `true` | Cache GGUF model weights in memory instead of reading per-layer. |
 | `--ai-api` | `false` | Use external HTTP API for embeddings. |
 | `--ai-api-url` | `http://localhost:9931/v1/embeddings` | Embeddings API endpoint URL. |
 | `--ai-api-key` | `""` | API key for external embedding provider. |
