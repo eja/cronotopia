@@ -24,7 +24,7 @@
     <div id="main-container">
         <div id="sidebar">
             <div id="filter-pane" class="p-3">
-                <div class="row g-2 mb-2">
+                <div id="filter-time-row" class="row g-2 mb-2">
                     <div class="col-5">
                         <label class="form-label form-label-sm mb-1 text-muted small">Year</label>
                         <input type="number" id="input-year" class="form-control form-control-sm" placeholder="e.g. 1914">
@@ -39,8 +39,8 @@
                     </div>
                 </div>
 
-                <div class="row g-2 mb-2">
-                    <div class="col-4">
+                <div id="filter-options-row" class="row g-2 mb-2">
+                    <div id="filter-range-col" class="col-4">
                         <label class="form-label form-label-sm mb-1 text-muted small">Date Range</label>
                         <select id="select-range" class="form-select form-select-sm">
                             <option value="0">Exact</option>
@@ -48,16 +48,12 @@
                             <option value="1">After</option>
                         </select>
                     </div>
-                    <div class="col-4">
+                    <div id="filter-mode-col" class="col-4">
                         <label class="form-label form-label-sm mb-1 text-muted small">Search Mode</label>
                         <select id="select-mode" class="form-select form-select-sm">
-                            <option value="hybrid">Hybrid</option>
-                            <option value="entity">Entity</option>
-                            <option value="lexical">Lexical</option>
-                            <option value="semantic">Semantic</option>
                         </select>
                     </div>
-                    <div class="col-4">
+                    <div id="filter-map-col" class="col-4">
                         <label class="form-label form-label-sm mb-1 text-muted small">Restrict Map</label>
                         <select id="select-visible-map" class="form-select form-select-sm">
                             <option value="false">No</option>
@@ -79,8 +75,7 @@
 
             <div id="results-pane">
                 <div id="results-placeholder" class="text-center text-muted py-5">
-                    <p class="mb-1">🔍 Enter a query, year, or pan the map.</p>
-                    <small>Search across Wikidata events and Wikipedia articles.</small>
+                    <p class="mb-1">🔍 Enter a query to search.</p>
                 </div>
                 <div id="results-list" class="d-flex flex-column gap-2"></div>
             </div>

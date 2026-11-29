@@ -427,9 +427,6 @@ type sampleCoord struct {
 }
 
 func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, workers int) error {
-	if maxZoom > 8 {
-		maxZoom = 8
-	}
 	log.Printf("Reading ETOPO GeoTIFF: %s", filePath)
 	start := time.Now()
 

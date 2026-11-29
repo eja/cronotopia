@@ -16,8 +16,24 @@ import (
 	"cronotopia/corpus"
 	"cronotopia/media"
 	"cronotopia/vfs"
+	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
+
+type ServerCapabilities struct {
+	Acta      bool `json:"acta"`
+	Lexical   bool `json:"lexical"`
+	Semantic  bool `json:"semantic"`
+	Map       bool `json:"map"`
+	Elevation bool `json:"elevation"`
+	Media     bool `json:"media"`
+}
+
+type SettingsResponse struct {
+	Capabilities ServerCapabilities `json:"capabilities"`
+	Modes        []string           `json:"modes"`
+	Map          *atlas.Config      `json:"map,omitempty"`
+}
 
 type Server struct {
 	pool    *sqlitex.Pool
@@ -33,6 +49,54 @@ func NewServer(pool *sqlitex.Pool, engine *corpus.Engine, name, version string) 
 		name:    name,
 		version: version,
 	}
+}
+
+func (s *Server) getCapabilities(conn *sqlite.Conn) ServerCapabilities {
+	actaSchema := vfs.TableSchema(conn, "entity_times")
+	hasActa := vfs.HasSchemaTable(conn, actaSchema, "entity_times")
+
+	lexSchema := vfs.TableSchema(conn, "section_search")
+	hasLexical := vfs.HasSchemaTable(conn, lexSchema, "section_search")
+
+	hasSemantic := s.engine != nil && s.engine.HasANN(conn)
+
+	mapSchema := vfs.TableSchema(conn, "tiles")
+	hasMap := vfs.HasSchemaTable(conn, mapSchema, "tiles") || vfs.HasSchemaTable(conn, mapSchema, "tiles_shallow")
+
+	eleSchema := vfs.TableSchema(conn, "elevations")
+	hasElevation := vfs.HasSchemaTable(conn, eleSchema, "elevations")
+
+	medSchema := vfs.TableSchema(conn, "media")
+	hasMedia := vfs.HasSchemaTable(conn, medSchema, "media")
+
+	return ServerCapabilities{
+		Acta:      hasActa,
+		Lexical:   hasLexical,
+		Semantic:  hasSemantic,
+		Map:       hasMap,
+		Elevation: hasElevation,
+		Media:     hasMedia,
+	}
+}
+
+func (s *Server) getAvailableModes(caps ServerCapabilities) []string {
+	var modes []string
+	if caps.Lexical && caps.Semantic {
+		modes = append(modes, "hybrid")
+	}
+	if caps.Acta {
+		modes = append(modes, "entity")
+	}
+	if caps.Lexical {
+		modes = append(modes, "lexical")
+	}
+	if caps.Semantic {
+		modes = append(modes, "semantic")
+	}
+	if caps.Media {
+		modes = append(modes, "media")
+	}
+	return modes
 }
 
 func (s *Server) Routes() http.Handler {
@@ -87,6 +151,9 @@ func (s *Server) Routes() http.Handler {
 			if id, _ := strconv.Atoi(idStr); id > 0 {
 				article, err := acta.GetArticle(conn, id)
 				if err != nil {
+					article, err = acta.GetArticleByEntity(conn, id)
+				}
+				if err != nil {
 					http.Error(w, err.Error(), 404)
 					return
 				}
@@ -128,6 +195,33 @@ func (s *Server) Routes() http.Handler {
 		hasSpace := q.Has("latitude") && q.Has("longitude")
 		hasTime := yr != 0 || m != 0 || d != 0
 		hasText := query != ""
+
+		if mode == "media" {
+			medSchema := vfs.TableSchema(conn, "media")
+			items, err := media.Search(conn, medSchema, query, limit)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			results := make([]acta.SearchResult, 0, len(items))
+			for _, it := range items {
+				desc := it.Author
+				if desc == "" {
+					desc = it.Mode
+				}
+				results = append(results, acta.SearchResult{
+					Title:   it.Title,
+					Text:    desc,
+					Snippet: desc,
+					Type:    "M",
+					Power:   100.0,
+					Media:   []media.Item{it},
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(results)
+			return
+		}
 
 		if !hasText && !hasSpace && !hasTime {
 			w.Header().Set("Content-Type", "application/json")
@@ -235,16 +329,49 @@ func (s *Server) Routes() http.Handler {
 		_ = json.NewEncoder(w).Encode(results)
 	}
 
-	mux.HandleFunc("/api", handleUnifiedSearch)
 	mux.HandleFunc("/api/search", handleUnifiedSearch)
 	mux.HandleFunc("/api/article", handleUnifiedSearch)
+	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/media", s.handleMedia)
-	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/tiles/", s.handleTiles)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/", ServeAssets)
 
 	return mux
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	conn := s.pool.Get(r.Context())
+	if conn == nil {
+		http.Error(w, "Database busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.pool.Put(conn)
+
+	caps := s.getCapabilities(conn)
+	modes := s.getAvailableModes(caps)
+
+	resp := SettingsResponse{
+		Capabilities: caps,
+		Modes:        modes,
+	}
+
+	if caps.Map {
+		cfg := atlas.GetMapConfig(conn)
+		resp.Map = &cfg
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func (s *Server) handleTiles(w http.ResponseWriter, r *http.Request) {
@@ -474,9 +601,7 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := atlas.GetMapConfig(conn)
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(cfg)
+	http.Error(w, "Missing query parameters", http.StatusBadRequest)
 }
 
 func (s *Server) Start(host string, port int) error {

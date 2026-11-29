@@ -24,6 +24,7 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 	placeSchema := vfs.TableSchema(conn, "entity_places")
 	timeSchema := vfs.TableSchema(conn, "entity_times")
 	entSchema := vfs.TableSchema(conn, "entities")
+	artSchema := vfs.TableSchema(conn, "articles")
 
 	if hasSpace && !vfs.HasSchemaTable(conn, rtreeSchema, "entity_places_rtree") {
 		hasSpace = false
@@ -55,13 +56,13 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 				p.latitude, p.longitude, 
 				COALESCE(e.title, 'T' || p.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE(e.article_id, 0)
+				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = p.entity_id ORDER BY a.id LIMIT 1), 0)
 			FROM %s.entity_places_rtree r
 			JOIN %s.entity_places p ON r.id = p.id
 			LEFT JOIN %s.entities e ON p.entity_id = e.id
 			WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?
 			LIMIT ?
-		`, rtreeSchema, placeSchema, entSchema)
+		`, artSchema, rtreeSchema, placeSchema, entSchema)
 		err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 			Args: []any{minLat, maxLat, minLon, maxLon, p.Limit * 8},
 			ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -148,13 +149,13 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 				t.day, t.month, t.year, t.julian_day,
 				COALESCE(e.title, 'T' || t.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE(e.article_id, 0)
+				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = t.entity_id ORDER BY a.id LIMIT 1), 0)
 			FROM %s.entity_times t
 			LEFT JOIN %s.entities e ON t.entity_id = e.id
 			WHERE %s
 			ORDER BY %s
 			LIMIT ?
-		`, timeSchema, entSchema, strings.Join(whereClauses, " AND "), orderSQL)
+		`, artSchema, timeSchema, entSchema, strings.Join(whereClauses, " AND "), orderSQL)
 
 		var finalArgs []any
 		finalArgs = append(finalArgs, args...)
@@ -269,7 +270,7 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 				t.day, t.month, t.year, t.julian_day,
 				COALESCE(e.title, 'T' || t.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE(e.article_id, 0)
+				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = t.entity_id ORDER BY a.id LIMIT 1), 0)
 			FROM %s.entity_places_rtree r
 			JOIN %s.entity_places p ON r.id = p.id
 			JOIN %s.entity_times t ON p.entity_id = t.entity_id
@@ -277,7 +278,7 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			WHERE %s
 			ORDER BY %s
 			LIMIT ?
-		`, rtreeSchema, placeSchema, timeSchema, entSchema, whereSQL, orderSQL)
+		`, artSchema, rtreeSchema, placeSchema, timeSchema, entSchema, whereSQL, orderSQL)
 
 		finalArgs := []any{minLat, maxLat, minLon, maxLon}
 		finalArgs = append(finalArgs, timeArgs...)
@@ -376,6 +377,7 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 	}
 
 	entSchema := vfs.TableSchema(conn, "entities")
+	artSchema := vfs.TableSchema(conn, "articles")
 
 	var p SearchParams
 	if len(searchParams) > 0 {
@@ -409,14 +411,14 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 			m.entity_id,
 			COALESCE(e.title, 'Q' || m.entity_id) AS title,
 			COALESCE(e.description, '') AS description,
-			COALESCE(e.article_id, 0),
+			COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = m.entity_id ORDER BY a.id LIMIT 1), 0),
 			m.snip,
 			m.power
 		FROM matched m
 		LEFT JOIN %s.entities e ON m.entity_id = e.id
 		ORDER BY m.power ASC
 		LIMIT ?
-	`, ftsSchema, entSchema)
+	`, ftsSchema, artSchema, entSchema)
 
 	var results []SearchResult
 	seenEntity := make(map[int]bool)

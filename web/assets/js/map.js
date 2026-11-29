@@ -85,7 +85,7 @@ function setMatchingLayersVisible(pattern, visible, exclude = []) {
 }
 
 function setContoursVisible(visible) {
-    if (!map) return;
+    if (!map || !serverSettings?.capabilities?.elevation) return;
     const val = visible ? 'visible' : 'none';
     ['contour-lines', 'contour-labels-major', 'contour-labels-all'].forEach(id => {
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', val);
@@ -93,7 +93,7 @@ function setContoursVisible(visible) {
 }
 
 function setElevationVisible(visible) {
-    if (!map) return;
+    if (!map || !serverSettings?.capabilities?.elevation) return;
     if (visible) {
         map.setTerrain({ source: 'terrain-source', exaggeration: 1.5 });
         if (map.getLayer('hills')) map.setLayoutProperty('hills', 'visibility', 'visible');
@@ -166,9 +166,8 @@ async function initMap() {
     let mapConfig = { min_zoom: 0, max_zoom: 14, center_lng: initialMapCenter[0], center_lat: initialMapCenter[1], zoom: 4 };
 
     try {
-        const res = await fetch('/api/map');
-        if (res.ok) {
-            const data = await res.json();
+        if (serverSettings?.map) {
+            const data = serverSettings.map;
             if (data.max_zoom > 0) mapConfig.max_zoom = data.max_zoom;
             if (data.min_zoom !== undefined) mapConfig.min_zoom = data.min_zoom;
             if (data.center_lng && data.center_lat) {
@@ -186,13 +185,17 @@ async function initMap() {
     initialMapCenter = [mapConfig.center_lng, mapConfig.center_lat];
     initialMapZoom = mapConfig.zoom;
 
-    const demSource = new mlcontour.DemSource({
-        url: window.location.origin + '/tiles/elevations/{z}/{x}/{y}.png',
-        encoding: 'terrarium',
-        maxzoom: 7,
-        worker: true
-    });
-    demSource.setupMaplibre(maplibregl);
+    const hasElevation = Boolean(serverSettings?.capabilities?.elevation);
+    let demSource = null;
+    if (hasElevation && typeof mlcontour !== 'undefined') {
+        demSource = new mlcontour.DemSource({
+            url: window.location.origin + '/tiles/elevations/{z}/{x}/{y}.png',
+            encoding: 'terrarium',
+            maxzoom: 7,
+            worker: true
+        });
+        demSource.setupMaplibre(maplibregl);
+    }
 
     map = new maplibregl.Map({
         container: "map",
@@ -230,109 +233,111 @@ async function initMap() {
     };
 
     map.once('load', () => {
-        map.addSource('terrain-source', {
-            type: 'raster-dem',
-            tiles: [demSource.sharedDemProtocolUrl],
-            encoding: 'terrarium',
-            tileSize: 256,
-            maxzoom: 7
-        });
-        map.setTerrain({ source: 'terrain-source', exaggeration: 1.5 });
+        if (hasElevation && demSource) {
+            map.addSource('terrain-source', {
+                type: 'raster-dem',
+                tiles: [demSource.sharedDemProtocolUrl],
+                encoding: 'terrarium',
+                tileSize: 256,
+                maxzoom: 7
+            });
+            map.setTerrain({ source: 'terrain-source', exaggeration: 1.5 });
 
-        map.addLayer({
-            id: 'hills',
-            type: 'hillshade',
-            source: 'terrain-source',
-            paint: {
-                'hillshade-exaggeration': 0.25,
-                'hillshade-shadow-color': '#1a2228',
-                'hillshade-highlight-color': '#ffffff',
-                'hillshade-accent-color': '#334455'
+            map.addLayer({
+                id: 'hills',
+                type: 'hillshade',
+                source: 'terrain-source',
+                paint: {
+                    'hillshade-exaggeration': 0.25,
+                    'hillshade-shadow-color': '#1a2228',
+                    'hillshade-highlight-color': '#ffffff',
+                    'hillshade-accent-color': '#334455'
+                }
+            });
+
+            if (!document.getElementById('layer-toggle-elevation')?.checked) {
+                setElevationVisible(false);
             }
-        });
 
-        if (!document.getElementById('layer-toggle-elevation')?.checked) {
-            setElevationVisible(false);
-        }
-
-        map.addSource('contour-source', {
-            type: 'vector',
-            tiles: [
-                demSource.contourProtocolUrl({
-                    thresholds: {
-                        2: [500, 1000],
-                        4: [200, 500],
-                        6: [100, 200],
-                        8: [50, 100]
-                    },
-                    overzoom: 1,
-                    elevationKey: 'ele',
-                    levelKey: 'level',
-                    contourLayer: 'contours'
-                })
-            ],
-            minzoom: 2,
-            maxzoom: Math.max(mapConfig.max_zoom, 9)
-        });
-
-        map.addLayer({
-            id: 'contour-lines',
-            type: 'line',
-            source: 'contour-source',
-            'source-layer': 'contours',
-            paint: {
-                'line-color': [
-                    'case',
-                    ['<', ['get', 'ele'], 0], 'rgba(40, 100, 170, 0.45)',
-                    'rgba(120, 80, 50, 0.5)'
+            map.addSource('contour-source', {
+                type: 'vector',
+                tiles: [
+                    demSource.contourProtocolUrl({
+                        thresholds: {
+                            2: [500, 1000],
+                            4: [200, 500],
+                            6: [100, 200],
+                            8: [50, 100]
+                        },
+                        overzoom: 1,
+                        elevationKey: 'ele',
+                        levelKey: 'level',
+                        contourLayer: 'contours'
+                    })
                 ],
-                'line-width': ['match', ['get', 'level'], 1, 1.4, 0.6]
-            }
-        });
+                minzoom: 2,
+                maxzoom: Math.max(mapConfig.max_zoom, 9)
+            });
 
-        map.addLayer({
-            id: 'contour-labels-major',
-            type: 'symbol',
-            source: 'contour-source',
-            'source-layer': 'contours',
-            minzoom: 2,
-            maxzoom: 9,
-            filter: ['==', ['get', 'level'], 1],
-            layout: {
-                'symbol-placement': 'line',
-                'text-field': ['concat', ['to-string', ['get', 'ele']], 'm'],
-                'text-size': 9,
-                'text-max-angle': 85
-            },
-            paint: {
-                'text-color': '#2b2620',
-                'text-halo-color': 'rgba(255, 255, 255, 0.95)',
-                'text-halo-width': 2
-            }
-        });
+            map.addLayer({
+                id: 'contour-lines',
+                type: 'line',
+                source: 'contour-source',
+                'source-layer': 'contours',
+                paint: {
+                    'line-color': [
+                        'case',
+                        ['<', ['get', 'ele'], 0], 'rgba(40, 100, 170, 0.45)',
+                        'rgba(120, 80, 50, 0.5)'
+                    ],
+                    'line-width': ['match', ['get', 'level'], 1, 1.4, 0.6]
+                }
+            });
 
-        map.addLayer({
-            id: 'contour-labels-all',
-            type: 'symbol',
-            source: 'contour-source',
-            'source-layer': 'contours',
-            minzoom: 9,
-            layout: {
-                'symbol-placement': 'line',
-                'text-field': ['concat', ['to-string', ['get', 'ele']], 'm'],
-                'text-size': 9,
-                'text-max-angle': 85,
-                'text-padding': 1
-            },
-            paint: {
-                'text-color': '#2b2620',
-                'text-halo-color': 'rgba(255, 255, 255, 0.95)',
-                'text-halo-width': 2
-            }
-        });
+            map.addLayer({
+                id: 'contour-labels-major',
+                type: 'symbol',
+                source: 'contour-source',
+                'source-layer': 'contours',
+                minzoom: 2,
+                maxzoom: 9,
+                filter: ['==', ['get', 'level'], 1],
+                layout: {
+                    'symbol-placement': 'line',
+                    'text-field': ['concat', ['to-string', ['get', 'ele']], 'm'],
+                    'text-size': 9,
+                    'text-max-angle': 85
+                },
+                paint: {
+                    'text-color': '#2b2620',
+                    'text-halo-color': 'rgba(255, 255, 255, 0.95)',
+                    'text-halo-width': 2
+                }
+            });
 
-        if (!document.getElementById('layer-toggle-contours')?.checked) {
-            setContoursVisible(false);
+            map.addLayer({
+                id: 'contour-labels-all',
+                type: 'symbol',
+                source: 'contour-source',
+                'source-layer': 'contours',
+                minzoom: 9,
+                layout: {
+                    'symbol-placement': 'line',
+                    'text-field': ['concat', ['to-string', ['get', 'ele']], 'm'],
+                    'text-size': 9,
+                    'text-max-angle': 85,
+                    'text-padding': 1
+                },
+                paint: {
+                    'text-color': '#2b2620',
+                    'text-halo-color': 'rgba(255, 255, 255, 0.95)',
+                    'text-halo-width': 2
+                }
+            });
+
+            if (!document.getElementById('layer-toggle-contours')?.checked) {
+                setContoursVisible(false);
+            }
         }
 
         map.addSource('search-circle-source', {
@@ -364,7 +369,7 @@ async function initMap() {
         });
 
         map.on('move', () => {
-            if (document.getElementById('select-visible-map').value === 'true') {
+            if (document.getElementById('select-visible-map')?.value === 'true') {
                 updateSearchCircle(true, map.getCenter(), getMapRadiusKm());
             }
         });

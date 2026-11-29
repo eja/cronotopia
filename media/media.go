@@ -233,3 +233,33 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 	log.Printf("Media import completed: %d entries in %s", count, time.Since(start).Round(time.Millisecond))
 	return nil
 }
+
+func Search(conn *sqlite.Conn, schema string, query string, limit int) ([]Item, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	tbl := tableQualifier(schema)
+	q := "%" + query + "%"
+	var items []Item
+	err := sqlitex.Execute(conn, fmt.Sprintf(`
+		SELECT id, COALESCE(author, ''), COALESCE(title, ''), COALESCE(language, ''), LENGTH(content), COALESCE(mode, '')
+		FROM %s
+		WHERE title LIKE ? OR author LIKE ?
+		ORDER BY id ASC
+		LIMIT ?
+	`, tbl), &sqlitex.ExecOptions{
+		Args: []any{q, q, limit},
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			items = append(items, Item{
+				ID:       int(stmt.ColumnInt64(0)),
+				Author:   stmt.ColumnText(1),
+				Title:    stmt.ColumnText(2),
+				Language: stmt.ColumnText(3),
+				Length:   stmt.ColumnInt64(4),
+				Mode:     stmt.ColumnText(5),
+			})
+			return nil
+		},
+	})
+	return items, err
+}

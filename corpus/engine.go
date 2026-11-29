@@ -55,14 +55,21 @@ func NewEngine(cfg Config) *Engine {
 
 func InitSchema(conn *sqlite.Conn) error {
 	sqls := []string{
+		`CREATE TABLE IF NOT EXISTS articles (
+			id INTEGER PRIMARY KEY,
+			entity_id INTEGER,
+			title TEXT
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_articles_entity ON articles(entity_id);`,
+
 		`CREATE TABLE IF NOT EXISTS sections (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			entity_id INTEGER NOT NULL,
+			article_id INTEGER NOT NULL,
 			title TEXT,
 			content TEXT,
 			pow INTEGER DEFAULT 0
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_sections_entity ON sections(entity_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_sections_article ON sections(article_id);`,
 
 		`CREATE VIRTUAL TABLE IF NOT EXISTS section_search USING fts5(
 			title,
@@ -255,6 +262,9 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		return nil
 	}
 
+	artSchema := vfs.TableSchema(conn, "articles")
+	secSchema := vfs.TableSchema(conn, "sections")
+
 	for i := 0; i < total; i += batchSize {
 		end := min(i+batchSize, total)
 		chunkIDs := pendingSectionIDs[i:end]
@@ -273,11 +283,11 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		var items []secItem
 
 		query := fmt.Sprintf(`
-			SELECT s.id, COALESCE(e.title, s.title), s.content 
-			FROM sections s
-			LEFT JOIN entities e ON s.entity_id = e.id
+			SELECT s.id, COALESCE(a.title, s.title), s.content
+			FROM %s.sections s
+			LEFT JOIN %s.articles a ON s.article_id = a.id
 			WHERE s.id IN (%s)
-		`, strings.Join(placeholders, ","))
+		`, secSchema, artSchema, strings.Join(placeholders, ","))
 
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,

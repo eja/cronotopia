@@ -157,11 +157,9 @@ func InitSchema(conn *sqlite.Conn) error {
 	sqls := []string{
 		`CREATE TABLE IF NOT EXISTS entities (
 			id INTEGER PRIMARY KEY,
-			article_id INTEGER,
 			title TEXT,
 			description TEXT
 		);`,
-		`CREATE INDEX IF NOT EXISTS idx_entities_art ON entities(article_id);`,
 
 		`CREATE VIRTUAL TABLE IF NOT EXISTS entity_label_search USING fts5(
 			title,

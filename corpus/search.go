@@ -53,6 +53,16 @@ func NormalizeBM25(score float64) float64 {
 	return (1.0 - math.Exp(-c*rawScore)) * 100.0
 }
 
+func articlesJoinExprs(conn *sqlite.Conn) (string, string, string) {
+	artSchema := vfs.TableSchema(conn, "articles")
+	if !vfs.HasSchemaTable(conn, artSchema, "articles") {
+		return "s.title", "0", ""
+	}
+	return "COALESCE(a.title, s.title)",
+		"COALESCE(a.id, 0)",
+		fmt.Sprintf("LEFT JOIN %s.articles a ON a.id = (SELECT id FROM %s.articles WHERE entity_id = s.entity_id ORDER BY id LIMIT 1)", artSchema, artSchema)
+}
+
 func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionMatch, error) {
 	sanitized := SanitizeQuery(searchQuery)
 	if sanitized == "" {
@@ -65,7 +75,7 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 	}
 
 	secSchema := vfs.TableSchema(conn, "sections")
-	entSchema := vfs.TableSchema(conn, "entities")
+	artSchema := vfs.TableSchema(conn, "articles")
 
 	if limit <= 0 {
 		limit = 10
@@ -73,20 +83,20 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 
 	sqlQuery := fmt.Sprintf(`
 		SELECT
-			s.entity_id,
-			COALESCE(e.title, s.title),
-			COALESCE(e.article_id, 0),
+			COALESCE(a.entity_id, 0),
+			COALESCE(a.title, s.title),
+			COALESCE(a.id, 0),
 			s.content,
 			snippet(section_search, 1, '<mark>', '</mark>', '...', 32) as snippet,
 			bm25(section_search) as power,
 			s.id
 		FROM %s.section_search
 		JOIN %s.sections s ON section_search.rowid = s.id
-		LEFT JOIN %s.entities e ON s.entity_id = e.id
+		LEFT JOIN %s.articles a ON s.article_id = a.id
 		WHERE section_search MATCH ?
 		ORDER BY power ASC
 		LIMIT ?
-	`, ftsSchema, secSchema, entSchema)
+	`, ftsSchema, secSchema, artSchema)
 
 	var results []SectionMatch
 
@@ -137,7 +147,7 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 
 	annIndexSchema := vfs.TableSchema(conn, "vectors_ann_index")
 	secSchema := vfs.TableSchema(conn, "sections")
-	entSchema := vfs.TableSchema(conn, "entities")
+	artSchema := vfs.TableSchema(conn, "articles")
 
 	results := make([]SectionMatch, 0, limit)
 	seenEntity := make(map[int]bool)
@@ -157,11 +167,11 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 
 		var res SectionMatch
 		querySQL := fmt.Sprintf(`
-			SELECT s.entity_id, COALESCE(e.title, s.title), s.content, COALESCE(e.article_id, 0), s.id
+			SELECT COALESCE(a.entity_id, 0), COALESCE(a.title, s.title), s.content, COALESCE(a.id, 0), s.id
 			FROM %s.sections s
-			LEFT JOIN %s.entities e ON s.entity_id = e.id
+			LEFT JOIN %s.articles a ON s.article_id = a.id
 			WHERE s.id = ?
-		`, secSchema, entSchema)
+		`, secSchema, artSchema)
 		_ = sqlitex.Execute(conn, querySQL, &sqlitex.ExecOptions{
 			Args: []any{vectorID},
 			ResultFunc: func(stmt *sqlite.Stmt) error {

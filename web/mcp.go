@@ -167,110 +167,141 @@ func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCRe
 			"serverInfo":      map[string]any{"name": s.name, "version": s.version},
 		}
 	case "tools/list":
+		caps := s.getCapabilities(conn)
+		modes := s.getAvailableModes(caps)
+		var tools []map[string]any
+
+		if caps.Acta {
+			tools = append(tools, map[string]any{
+				"name":        "search_events",
+				"description": "Find historical events around given coordinates, radius, and year.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"latitude":  map[string]any{"type": "number"},
+						"longitude": map[string]any{"type": "number"},
+						"radius":    map[string]any{"type": "number", "default": 50},
+						"year":      map[string]any{"type": "integer"},
+						"limit":     map[string]any{"type": "integer", "default": 20},
+					},
+					"required": []string{"latitude", "longitude"},
+				},
+			})
+		}
+
+		if len(modes) > 0 {
+			tools = append(tools, map[string]any{
+				"name":        "search_knowledge",
+				"description": "Perform lexical, entity label, semantic, hybrid, or media search.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{
+							"type":        "string",
+							"description": "Search text query.",
+						},
+						"mode": map[string]any{
+							"type":        "string",
+							"enum":        modes,
+							"default":     modes[0],
+							"description": "Search mode.",
+						},
+						"limit": map[string]any{
+							"type":    "integer",
+							"default": 10,
+						},
+					},
+					"required": []string{"query"},
+				},
+			})
+		}
+
+		if caps.Lexical || caps.Acta {
+			tools = append(tools, map[string]any{
+				"name":        "get_article",
+				"description": "Retrieve full Wikipedia article sections by Wikipedia article ID or Wikidata QID integer.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":         map[string]any{"type": "integer", "description": "Article ID or Wikidata QID integer."},
+						"article_id": map[string]any{"type": "integer", "description": "Wikipedia article ID."},
+						"entity_id":  map[string]any{"type": "integer", "description": "Wikidata QID integer."},
+					},
+				},
+			})
+		}
+
+		if caps.Map {
+			tools = append(tools, map[string]any{
+				"name":        "get_map_config",
+				"description": "Get map configuration including default center coordinates and min/max available zoom levels.",
+				"inputSchema": map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			})
+			tools = append(tools, map[string]any{
+				"name":        "get_map_centroids",
+				"description": "Retrieve centroids, bounding boxes, and metadata of vector map features around given coordinates and radius.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"latitude":  map[string]any{"type": "number"},
+						"longitude": map[string]any{"type": "number"},
+						"radius":    map[string]any{"type": "number", "default": 1000},
+						"zoom":      map[string]any{"type": "integer"},
+						"limit":     map[string]any{"type": "integer", "default": 50},
+					},
+					"required": []string{"latitude", "longitude"},
+				},
+			})
+			tools = append(tools, map[string]any{
+				"name":        "get_map_feature",
+				"description": "Retrieve a specific map feature with its full geometry coordinates and properties by ID around a given location.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":        map[string]any{"type": "string"},
+						"latitude":  map[string]any{"type": "number"},
+						"longitude": map[string]any{"type": "number"},
+						"radius":    map[string]any{"type": "number", "default": 1000},
+						"zoom":      map[string]any{"type": "integer"},
+					},
+					"required": []string{"id", "latitude", "longitude"},
+				},
+			})
+		}
+
+		if caps.Media {
+			tools = append(tools, map[string]any{
+				"name":        "search_media",
+				"description": "Search media items by title or author.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query": map[string]any{"type": "string"},
+						"limit": map[string]any{"type": "integer", "default": 20},
+					},
+					"required": []string{"query"},
+				},
+			})
+			tools = append(tools, map[string]any{
+				"name":        "get_media",
+				"description": "Retrieve media content by media ID with optional offset and length.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":     map[string]any{"type": "integer"},
+						"offset": map[string]any{"type": "integer"},
+						"length": map[string]any{"type": "integer"},
+					},
+					"required": []string{"id"},
+				},
+			})
+		}
+
 		resp.Result = map[string]any{
-			"tools": []map[string]any{
-				{
-					"name":        "search_events",
-					"description": "Find historical events around given coordinates, radius, and year.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"latitude":  map[string]any{"type": "number"},
-							"longitude": map[string]any{"type": "number"},
-							"radius":    map[string]any{"type": "number", "default": 50},
-							"year":      map[string]any{"type": "integer"},
-							"limit":     map[string]any{"type": "integer", "default": 20},
-						},
-						"required": []string{"latitude", "longitude"},
-					},
-				},
-				{
-					"name":        "search_knowledge",
-					"description": "Perform lexical, entity label, semantic or hybrid search over Wikipedia articles and Wikidata entities.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"query": map[string]any{
-								"type":        "string",
-								"description": "Search text query.",
-							},
-							"mode": map[string]any{
-								"type":        "string",
-								"enum":        []string{"hybrid", "entity", "lexical", "semantic"},
-								"default":     "hybrid",
-								"description": "Search mode: 'hybrid', 'entity', 'lexical', or 'semantic'.",
-							},
-							"limit": map[string]any{
-								"type":    "integer",
-								"default": 10,
-							},
-						},
-						"required": []string{"query"},
-					},
-				},
-				{
-					"name":        "get_article",
-					"description": "Retrieve full Wikipedia article sections by ID or Wikidata QID integer.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"id": map[string]any{"type": "integer"},
-						},
-						"required": []string{"id"},
-					},
-				},
-				{
-					"name":        "get_map_config",
-					"description": "Get map configuration including default center coordinates and min/max available zoom levels.",
-					"inputSchema": map[string]any{
-						"type":       "object",
-						"properties": map[string]any{},
-					},
-				},
-				{
-					"name":        "get_map_centroids",
-					"description": "Retrieve centroids, bounding boxes, and metadata of vector map features around given coordinates and radius.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"latitude":  map[string]any{"type": "number"},
-							"longitude": map[string]any{"type": "number"},
-							"radius":    map[string]any{"type": "number", "default": 1000},
-							"zoom":      map[string]any{"type": "integer"},
-							"limit":     map[string]any{"type": "integer", "default": 50},
-						},
-						"required": []string{"latitude", "longitude"},
-					},
-				},
-				{
-					"name":        "get_map_feature",
-					"description": "Retrieve a specific map feature with its full geometry coordinates and properties by ID around a given location.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"id":        map[string]any{"type": "string"},
-							"latitude":  map[string]any{"type": "number"},
-							"longitude": map[string]any{"type": "number"},
-							"radius":    map[string]any{"type": "number", "default": 1000},
-							"zoom":      map[string]any{"type": "integer"},
-						},
-						"required": []string{"id", "latitude", "longitude"},
-					},
-				},
-				{
-					"name":        "get_media",
-					"description": "Retrieve media content by media ID with optional offset and length.",
-					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"id":     map[string]any{"type": "integer"},
-							"offset": map[string]any{"type": "integer"},
-							"length": map[string]any{"type": "integer"},
-						},
-						"required": []string{"id"},
-					},
-				},
-			},
+			"tools": tools,
 		}
 	case "tools/call":
 		var p struct {
@@ -319,13 +350,27 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 	case "search_knowledge":
 		q, _ := args["query"].(string)
 		mode, _ := args["mode"].(string)
-		if mode == "" {
-			mode = "hybrid"
-		}
 
 		limit := 10
 		if l, ok := args["limit"].(float64); ok && l > 0 {
 			limit = int(l)
+		}
+
+		if mode == "media" {
+			medSchema := vfs.TableSchema(conn, "media")
+			items, err := media.Search(conn, medSchema, q, limit)
+			if err != nil {
+				return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
+			}
+			if items == nil {
+				items = []media.Item{}
+			}
+			data, _ := json.MarshalIndent(items, "", "  ")
+			return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
+		}
+
+		if mode == "" {
+			mode = "hybrid"
 		}
 
 		var results []acta.SearchResult
@@ -370,19 +415,65 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 		data, _ := json.MarshalIndent(results, "", "  ")
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
 
-	case "get_article":
-		var id int
-		if f, ok := args["id"].(float64); ok {
-			id = int(f)
-		} else if str, ok := args["id"].(string); ok {
-			id, _ = strconv.Atoi(str)
+	case "search_media":
+		q, _ := args["query"].(string)
+		limit := 20
+		if l, ok := args["limit"].(float64); ok && l > 0 {
+			limit = int(l)
 		}
-		art, err := acta.GetArticle(conn, id)
+		medSchema := vfs.TableSchema(conn, "media")
+		items, err := media.Search(conn, medSchema, q, limit)
 		if err != nil {
 			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
 		}
+		if items == nil {
+			items = []media.Item{}
+		}
+		data, _ := json.MarshalIndent(items, "", "  ")
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
+
+	case "get_article":
+		var articleID, entityID int
+		if f, ok := args["article_id"].(float64); ok {
+			articleID = int(f)
+		}
+		if f, ok := args["entity_id"].(float64); ok {
+			entityID = int(f)
+		}
+		if f, ok := args["id"].(float64); ok {
+			if articleID == 0 && entityID == 0 {
+				articleID = int(f)
+			}
+		} else if str, ok := args["id"].(string); ok {
+			if articleID == 0 && entityID == 0 {
+				articleID, _ = strconv.Atoi(str)
+			}
+		}
+
+		var art acta.ArticleResult
+		var err error
+
+		if entityID > 0 {
+			art, err = acta.GetArticleByEntity(conn, entityID)
+		} else if articleID > 0 {
+			art, err = acta.GetArticle(conn, articleID)
+			if err != nil {
+				art, err = acta.GetArticleByEntity(conn, articleID)
+			}
+		} else {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Missing id, article_id, or entity_id"}}}
+		}
+
+		if err != nil {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
+		}
+
 		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("# %s (ID: %d)\n\n", art.Title, art.EntityID))
+		if art.EntityID > 0 {
+			sb.WriteString(fmt.Sprintf("# %s (Article ID: %d, QID: Q%d)\n\n", art.Title, art.ID, art.EntityID))
+		} else {
+			sb.WriteString(fmt.Sprintf("# %s (Article ID: %d)\n\n", art.Title, art.ID))
+		}
 		for _, sec := range art.Sections {
 			if sec.Title != "" {
 				sb.WriteString("## " + sec.Title + "\n")

@@ -303,4 +303,15 @@ body, html {
     }
 }
 
+#main-container.no-map #sidebar {
+    width: 100%;
+    border-right: none;
+}
 
+#main-container.no-map #map-container {
+    display: none !important;
+}
+
+.result-card.type-M { border-left-color: #d63384; }
+.type-badge-M { background-color: #d63384; }
+.pin-M { background-color: #d63384; }

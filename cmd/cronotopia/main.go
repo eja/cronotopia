@@ -24,7 +24,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.11.27"
+	Version = "8.11.29"
 )
 
 var (
@@ -119,8 +119,7 @@ func main() {
 		return
 	}
 
-	readOnly := !options.dbShell &&
-		!options.aiSync &&
+	readOnly := !options.aiSync &&
 		options.wikipediaImport == "" &&
 		options.wikidataImport == "" &&
 		options.wikiliteImport == "" &&
@@ -161,7 +160,7 @@ func main() {
 	}
 
 	if options.wikiliteImport != "" {
-		if err := ImportWikilite(handler.Pool, options.wikiliteImport); err != nil {
+		if err := corpus.ImportWikilite(handler.Pool, options.wikiliteImport); err != nil {
 			log.Fatalf("Wikilite import error: %v", err)
 		}
 		log.Println("Wikilite import completed successfully.")

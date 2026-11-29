@@ -1,5 +1,6 @@
 let lastResults = [];
 let isMobileMap = false;
+let serverSettings = { capabilities: {}, modes: [] };
 
 function highlightCard(idx) {
     document.querySelectorAll('.result-card').forEach(c => c.classList.remove('active'));
@@ -73,16 +74,18 @@ async function openArticle(entityId, articleId) {
 
 async function executeSearch() {
     const query = document.getElementById('input-query').value.trim();
-    const year = document.getElementById('input-year').value.trim();
-    const month = document.getElementById('input-month').value.trim();
-    const day = document.getElementById('input-day').value.trim();
-    const range = document.getElementById('select-range').value;
-    const mode = document.getElementById('select-mode').value;
-    const restrictMap = document.getElementById('select-visible-map').value === 'true';
+    const year = document.getElementById('input-year') ? document.getElementById('input-year').value.trim() : '';
+    const month = document.getElementById('input-month') ? document.getElementById('input-month').value.trim() : '';
+    const day = document.getElementById('input-day') ? document.getElementById('input-day').value.trim() : '';
+    const range = document.getElementById('select-range') ? document.getElementById('select-range').value : '0';
+    const mode = document.getElementById('select-mode') ? document.getElementById('select-mode').value : '';
+    const restrictMap = document.getElementById('select-visible-map') ? document.getElementById('select-visible-map').value === 'true' : false;
 
     if (!query && !year && !month && !day && !restrictMap) return;
 
-    clearMarkers();
+    if (serverSettings.capabilities.map) {
+        clearMarkers();
+    }
 
     const countEl = document.getElementById('results-count');
     const metaEl = document.getElementById('results-meta');
@@ -104,14 +107,14 @@ async function executeSearch() {
     if (mode) params.set('mode', mode);
     params.set('limit', '50');
 
-    if (restrictMap && map) {
+    if (restrictMap && map && serverSettings.capabilities.map) {
         const center = map.getCenter();
         const radius = getMapRadiusKm();
         updateSearchCircle(true, center, radius);
         params.set('latitude', center.lat.toFixed(6));
         params.set('longitude', center.lng.toFixed(6));
         params.set('radius', radius.toString());
-    } else {
+    } else if (serverSettings.capabilities.map) {
         updateSearchCircle(false);
     }
 
@@ -127,7 +130,9 @@ async function executeSearch() {
         metaEl.textContent = `${lastResults.length} items`;
 
         renderResults(lastResults);
-        renderMarkers(lastResults);
+        if (serverSettings.capabilities.map) {
+            renderMarkers(lastResults);
+        }
     } catch (_) {
         countEl.textContent = 'Error during search';
         metaEl.textContent = '0 items';
@@ -159,7 +164,8 @@ function renderResults(items) {
             'T': { title: 'Title match' },
             'L': { title: 'Lexical content match' },
             'S': { title: 'Semantic match' },
-            'H': { title: 'Hybrid match' }
+            'H': { title: 'Hybrid match' },
+            'M': { title: 'Media match' }
         };
         const currentType = typeConfigs[itemType] || { title: 'Item' };
         const tBadge = `<span class="type-badge type-badge-${itemType}" title="${currentType.title}">${label}</span>`;
@@ -184,7 +190,7 @@ function renderResults(items) {
 
         let timeBtnHtml = '';
         let timePopupHtml = '';
-        if (times.length > 0) {
+        if (serverSettings.capabilities.acta && times.length > 0) {
             timeBtnHtml = `<button type="button" class="btn btn-sm btn-panel-toggle btn-time-toggle" data-target="time-box-${idx}"><i class="bi bi-clock me-1"></i>Time</button>`;
             let timeItemsHtml = '';
             times.forEach(t => {
@@ -211,7 +217,7 @@ function renderResults(items) {
 
         let spaceBtnHtml = '';
         let spacePopupHtml = '';
-        if (places.length > 0) {
+        if (serverSettings.capabilities.map && places.length > 0) {
             spaceBtnHtml = `<button type="button" class="btn btn-sm btn-panel-toggle btn-space-toggle" data-target="space-box-${idx}"><i class="bi bi-geo-alt me-1"></i>Space</button>`;
             let spaceItemsHtml = '';
             places.forEach(p => {
@@ -282,7 +288,7 @@ function renderResults(items) {
             `;
         }
 
-        const canRead = (itemType !== 'E' && itemType !== 'T') || Boolean(item.article_id);
+        const canRead = ((itemType !== 'E' && itemType !== 'T' && itemType !== 'M') || Boolean(item.article_id));
         const readBtnHtml = canRead ? `<button class="btn btn-sm btn-outline-primary py-0 px-2 btn-read" style="font-size: 0.78rem;"><i class="bi bi-book me-1"></i>Article</button>` : '';
 
         card.innerHTML = `
@@ -385,9 +391,12 @@ function renderResults(items) {
                 const y = timeLink.getAttribute('data-year');
                 const m = timeLink.getAttribute('data-month');
                 const d = timeLink.getAttribute('data-day');
-                document.getElementById('input-year').value = (y && y !== '0') ? y : '';
-                document.getElementById('input-month').value = (m && m !== '0') ? m : '';
-                document.getElementById('input-day').value = (d && d !== '0') ? d : '';
+                const yrInput = document.getElementById('input-year');
+                const moInput = document.getElementById('input-month');
+                const dayInput = document.getElementById('input-day');
+                if (yrInput) yrInput.value = (y && y !== '0') ? y : '';
+                if (moInput) moInput.value = (m && m !== '0') ? m : '';
+                if (dayInput) dayInput.value = (d && d !== '0') ? d : '';
                 return;
             }
 
@@ -414,44 +423,128 @@ function renderResults(items) {
             }
 
             highlightCard(idx);
-            flyToMarker(idx);
+            if (serverSettings.capabilities.map) {
+                flyToMarker(idx);
+            }
         });
 
-        card.addEventListener('mouseenter', () => highlightMarker(idx));
-        card.addEventListener('mouseleave', () => unhighlightMarker(idx));
+        if (serverSettings.capabilities.map) {
+            card.addEventListener('mouseenter', () => highlightMarker(idx));
+            card.addEventListener('mouseleave', () => unhighlightMarker(idx));
+        }
         listEl.appendChild(card);
     });
 }
 
+async function loadSettingsAndInit() {
+    try {
+        const resp = await fetch('/api/settings');
+        if (resp.ok) {
+            serverSettings = await resp.json();
+        }
+    } catch (_) {}
+
+    const caps = serverSettings.capabilities || {};
+    const modes = serverSettings.modes || [];
+
+    const modeSelect = document.getElementById('select-mode');
+    if (modeSelect) {
+        modeSelect.innerHTML = '';
+        modes.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m;
+            opt.textContent = m.charAt(0).toUpperCase() + m.slice(1);
+            modeSelect.appendChild(opt);
+        });
+        if (modes.length <= 1) {
+            const col = document.getElementById('filter-mode-col');
+            if (col && modes.length === 0) col.style.display = 'none';
+        }
+    }
+
+    if (!caps.acta) {
+        const timeRow = document.getElementById('filter-time-row');
+        if (timeRow) timeRow.style.display = 'none';
+        const rangeCol = document.getElementById('filter-range-col');
+        if (rangeCol) rangeCol.style.display = 'none';
+    }
+
+    if (!caps.elevation) {
+        document.getElementById('layer-toggle-contours')?.closest('.d-flex.justify-content-between')?.style.setProperty('display', 'none', 'important');
+        document.getElementById('layer-toggle-elevation')?.closest('.d-flex.justify-content-between')?.style.setProperty('display', 'none', 'important');
+    }
+
+    if (!caps.map) {
+        const mainContainer = document.getElementById('main-container');
+        if (mainContainer) mainContainer.classList.add('no-map');
+
+        const mobileToggle = document.getElementById('mobile-toggle-btn');
+        if (mobileToggle) mobileToggle.style.display = 'none';
+    } else {
+        initMap();
+
+        if (caps.elevation) {
+            document.getElementById('layer-toggle-contours')?.addEventListener('change', (e) => {
+                setContoursVisible(e.target.checked);
+            });
+
+            document.getElementById('layer-toggle-elevation')?.addEventListener('change', (e) => {
+                setElevationVisible(e.target.checked);
+            });
+        }
+
+        document.getElementById('layer-toggle-buildings')?.addEventListener('change', (e) => {
+            setBuildingsVisible(e.target.checked);
+        });
+
+        document.getElementById('layer-toggle-pois')?.addEventListener('change', (e) => {
+            setPoisVisible(e.target.checked);
+        });
+
+        document.getElementById('layer-toggle-roads')?.addEventListener('change', (e) => {
+            setRoadsVisible(e.target.checked);
+        });
+
+        const closeLayerModal = () => setLayerModalVisible(false);
+        document.getElementById('btn-layer-modal-close')?.addEventListener('click', closeLayerModal);
+        document.getElementById('btn-layer-modal-close-x')?.addEventListener('click', closeLayerModal);
+        document.getElementById('layerModal')?.addEventListener('click', (e) => {
+            if (e.target.id === 'layerModal') closeLayerModal();
+        });
+
+        if (caps.acta) {
+            document.getElementById('select-visible-map')?.addEventListener('change', (e) => {
+                if (e.target.value === 'true' && map) {
+                    updateSearchCircle(true, map.getCenter(), getMapRadiusKm());
+                } else {
+                    updateSearchCircle(false);
+                }
+            });
+        }
+    }
+
+    if (!caps.map || !caps.acta) {
+        const mapCol = document.getElementById('filter-map-col');
+        if (mapCol) mapCol.style.display = 'none';
+        const selectMap = document.getElementById('select-visible-map');
+        if (selectMap) selectMap.value = 'false';
+    }
+
+    const modeCol = document.getElementById('filter-mode-col');
+    const rangeCol = document.getElementById('filter-range-col');
+    const mapCol = document.getElementById('filter-map-col');
+    const visibleCols = [rangeCol, modeCol, mapCol].filter(c => c && c.style.display !== 'none');
+    if (visibleCols.length === 1) {
+        visibleCols[0].className = 'col-12';
+    } else if (visibleCols.length === 2) {
+        visibleCols.forEach(c => c.className = 'col-6');
+    } else if (visibleCols.length === 3) {
+        visibleCols.forEach(c => c.className = 'col-4');
+    }
+}
+
 document.addEventListener('DOMContentLoaded', () => {
-    initMap();
-
-    document.getElementById('layer-toggle-contours')?.addEventListener('change', (e) => {
-        setContoursVisible(e.target.checked);
-    });
-
-    document.getElementById('layer-toggle-elevation')?.addEventListener('change', (e) => {
-        setElevationVisible(e.target.checked);
-    });
-
-    document.getElementById('layer-toggle-buildings')?.addEventListener('change', (e) => {
-        setBuildingsVisible(e.target.checked);
-    });
-
-    document.getElementById('layer-toggle-pois')?.addEventListener('change', (e) => {
-        setPoisVisible(e.target.checked);
-    });
-
-    document.getElementById('layer-toggle-roads')?.addEventListener('change', (e) => {
-        setRoadsVisible(e.target.checked);
-    });
-
-    const closeLayerModal = () => setLayerModalVisible(false);
-    document.getElementById('btn-layer-modal-close')?.addEventListener('click', closeLayerModal);
-    document.getElementById('btn-layer-modal-close-x')?.addEventListener('click', closeLayerModal);
-    document.getElementById('layerModal')?.addEventListener('click', (e) => {
-        if (e.target.id === 'layerModal') closeLayerModal();
-    });
+    loadSettingsAndInit();
 
     document.getElementById('app-header').addEventListener('click', (e) => {
         if (!e.target.closest('#mobile-toggle-btn')) window.location.reload();
@@ -460,16 +553,11 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-search').addEventListener('click', executeSearch);
 
     ['input-query', 'input-year', 'input-month', 'input-day'].forEach(id => {
-        document.getElementById(id).addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') executeSearch();
-        });
-    });
-
-    document.getElementById('select-visible-map').addEventListener('change', (e) => {
-        if (e.target.value === 'true' && map) {
-            updateSearchCircle(true, map.getCenter(), getMapRadiusKm());
-        } else {
-            updateSearchCircle(false);
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') executeSearch();
+            });
         }
     });
 

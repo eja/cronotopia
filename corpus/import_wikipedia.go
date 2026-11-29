@@ -154,20 +154,20 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 		}
 
 		_ = sqlitex.Execute(conn, `
-			INSERT INTO entities (id, article_id, title) VALUES (?, ?, ?)
+			INSERT INTO articles (id, entity_id, title) VALUES (?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET 
-				article_id = excluded.article_id,
+				entity_id = excluded.entity_id,
 				title = excluded.title
 		`, &sqlitex.ExecOptions{
-			Args: []any{qID, art.Identifier, art.Name},
+			Args: []any{art.Identifier, qID, art.Name},
 		})
 
 		doc, err := html.Parse(strings.NewReader(art.ArticleBody.HTML))
 		if err == nil {
 			sections := extractHTMLSections(doc)
 			for _, sec := range sections {
-				_ = sqlitex.Execute(conn, `INSERT INTO sections (entity_id, title, content, pow) VALUES (?, ?, ?, ?)`, &sqlitex.ExecOptions{
-					Args: []any{qID, sec.title, sec.content, sec.pow},
+				_ = sqlitex.Execute(conn, `INSERT INTO sections (article_id, title, content, pow) VALUES (?, ?, ?, ?)`, &sqlitex.ExecOptions{
+					Args: []any{art.Identifier, sec.title, sec.content, sec.pow},
 				})
 			}
 		}

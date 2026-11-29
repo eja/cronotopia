@@ -1,6 +1,6 @@
 // Copyright (C) by Ubaldo Porcheddu <ubaldo@eja.it>
 
-package main
+package corpus
 
 import (
 	"bytes"
@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"log"
 
-	"cronotopia/acta"
-	"cronotopia/corpus"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -21,10 +19,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 	}
 	defer pool.Put(conn)
 
-	if err := acta.InitSchema(conn); err != nil {
-		return err
-	}
-	if err := corpus.InitSchema(conn); err != nil {
+	if err := InitSchema(conn); err != nil {
 		return err
 	}
 
@@ -67,21 +62,21 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		`, &sqlitex.ExecOptions{Args: []any{key}})
 	}
 
-	log.Println("Importing entities...")
+	log.Println("Importing articles...")
 	err = sqlitex.Execute(conn, `
-		INSERT INTO main.entities (id, article_id, title)
-		SELECT 
-			CAST(SUBSTR(entity, 2) AS INTEGER),
+		INSERT INTO main.articles (id, entity_id, title)
+		SELECT
 			id,
+			CAST(SUBSTR(entity, 2) AS INTEGER),
 			title
 		FROM wikilite.articles
 		WHERE entity LIKE 'Q%'
 		ON CONFLICT(id) DO UPDATE SET
-			article_id = excluded.article_id,
+			entity_id = excluded.entity_id,
 			title = excluded.title
 	`, nil)
 	if err != nil {
-		return fmt.Errorf("import entities error: %w", err)
+		return fmt.Errorf("import articles error: %w", err)
 	}
 
 	log.Println("Importing sections...")
@@ -95,22 +90,20 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		},
 	})
 
-	powCol := "s.pow"
+	powCol := "pow"
 	if !hasPow {
 		powCol = "0"
 	}
 
 	sectionsSQL := fmt.Sprintf(`
-		INSERT OR REPLACE INTO main.sections (id, entity_id, title, content, pow)
+		INSERT OR REPLACE INTO main.sections (id, article_id, title, content, pow)
 		SELECT 
-			s.id,
-			CAST(SUBSTR(a.entity, 2) AS INTEGER),
-			s.title,
-			s.content,
+			id,
+			article_id,
+			title,
+			content,
 			%s
-		FROM wikilite.sections s
-		JOIN wikilite.articles a ON s.article_id = a.id
-		WHERE a.entity LIKE 'Q%%'
+		FROM wikilite.sections
 	`, powCol)
 
 	err = sqlitex.Execute(conn, sectionsSQL, nil)
@@ -177,7 +170,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 
 	if len(ggufBlob) > 0 {
 		log.Printf("Importing embedded GGUF model (%d bytes)...", len(ggufBlob))
-		if err := corpus.ImportGGUFReader(conn, bytes.NewReader(ggufBlob)); err != nil {
+		if err := ImportGGUFReader(conn, bytes.NewReader(ggufBlob)); err != nil {
 			return fmt.Errorf("import embedded gguf error: %w", err)
 		}
 	}
