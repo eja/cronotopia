@@ -27,7 +27,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 *   **100% Offline & Zero-Dependency:** Operates without network access once databases are populated. Self-contained Go binary with embedded web assets.
 *   **Flexible Storage Architecture (Monolithic or Modular):**
     *   **Single-File Operation:** All tables (entities, articles, sections, vectors, GGUF tensors, map tiles, elevation rasters, media) can live in a single `.db` file.
-    *   **Modular Storage (`--db-add`):** Attach specialized read-only satellite databases (`.db` or `.zst`) at startup via `--db-add`. Database roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`) are **automatically detected** from table signatures.
+    *   **Modular Storage (`--db`):** Attach specialized read-only satellite databases (`.db` or `.zst`) at startup using repeatable or comma-separated `--db` flags. The first path serves as the primary database, while subsequent database roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`) are **automatically detected** from their table signatures.
     *   **Transparent Zstandard (`.zst`) Compression:** Zero-extraction, random-access querying directly from seekable compressed (`.zst`) files for the primary database or any attached database.
 *   **Media Delivery & Visualization:**
     *   **Books & Texts:** Integrated paginated reader supporting chunked retrieval of long texts.
@@ -51,7 +51,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 *   **Vector Tile Server & 3D Web Map:**
     *   Serves vector tiles and Terrarium elevation tiles.
     *   Embedded MapLibre GL frontend with 3D terrain, hillshading, contours, cluster spiderfication, and layer toggles (3D elevation, contours, buildings, roads, labels).
-    *   Direct extraction of vector feature geometries, centroids, and bounding boxes via map APIs.
+    *   Direct extraction of vector feature geometries, centroids, and bounding boxes via map APIs and MCP tools.
     *   Graceful fallback to a full-width reading and search interface when map tiles are omitted.
 *   **Interactive Database Shell:** Built-in interactive SQLite terminal.
 *   **Model Context Protocol (MCP):** Native `/mcp` endpoint dynamically exposing historical, semantic, media, and vector map tools over JSON-RPC 2.0 (POST) and Server-Sent Events (GET) based on active database capabilities.
@@ -152,7 +152,7 @@ To generate embeddings and compute the ANN index for imported sections:
 
 # Using an accelerated external OpenAI-compatible embedding API (highly recommended for large datasets)
 ./build/cronotopia --db cronotopia.db --ai-sync \
-  --ai-api --ai-api-url "http://localhost:8080/v1/embeddings" \
+  --ai-api --ai-api-url "http://localhost:9931/v1/embeddings" \
   --ai-model "Qwen3-Embedding-0.6B-Q8_0"
 ```
 
@@ -179,22 +179,22 @@ Inspect the database and all attached modular schemas using the embedded SQLite 
 ./build/cronotopia --db cronotopia.db.zst --web-host 127.0.0.1 --web-port 35248
 ```
 
-#### Modular Attached Databases (`--db-add`)
-You can keep databases separated and attach multiple modular datasets simultaneously using the repeatable `--db-add` flag. Roles are automatically detected from the database contents:
+#### Modular Attached Databases (`--db`)
+You can keep databases separated and attach multiple modular datasets simultaneously using repeatable `--db` flags. The first path is primary; all additional databases have their roles automatically detected from their contents:
 
 ```bash
 ./build/cronotopia \
   --db cronotopia.db.zst \
-  --db-add /data/map-zoom9.db.zst \
-  --db-add /data/elevation-arc30-zoom7.db.zst \
-  --db-add /data/corpus-italian-ann64.db.zst \
-  --db-add /data/media.db.zst \
+  --db /data/map-zoom9.db.zst \
+  --db /data/elevation-arc30-zoom7.db.zst \
+  --db /data/corpus-italian-ann64.db.zst \
+  --db /data/media.db.zst \
   --web-host 0.0.0.0 --web-port 35248
 ```
 
 Or using comma-separated paths:
 ```bash
-./build/cronotopia --db cronotopia.db.zst --db-add map.db.zst,elevation.db.zst,media.db.zst
+./build/cronotopia --db cronotopia.db.zst,map.db.zst,elevation.db.zst,media.db.zst
 ```
 
 The web UI will be available at `http://localhost:35248`.
@@ -205,11 +205,10 @@ The web UI will be available at `http://localhost:35248`.
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--db` | `cronotopia.db` | Primary SQLite database path (supports `.db` or `.zst`). |
-| `--db-add` | `""` | Additional database(s) to attach (repeatable or comma-separated, `.db` or `.zst`). Roles are autodetected. |
+| `--db` | `cronotopia.db` | SQLite database path (repeatable or comma-separated, `.db` or `.zst`). First path is primary; subsequent databases are attached as modular roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`). |
 | `--db-shell` | `false` | Start interactive SQLite shell. |
-| `--compress` | `false` | Compress `--db` to seekable Zstandard (`.zst`). |
-| `--decompress` | `false` | Decompress `--db` from seekable Zstandard (`.zst`). |
+| `--compress` | `false` | Compress primary database (`--db`) to seekable Zstandard (`.zst`). |
+| `--decompress` | `false` | Decompress primary database (`--db`) from seekable Zstandard (`.zst`). |
 | `--threads` | `0` | Number of worker threads (0 = number of CPU cores). |
 | `--zoom` | `12` | Max zoom level for PMTiles/ETOPO import. |
 | `--web-host` | `127.0.0.1` | Web and API server listen host. |
@@ -270,11 +269,11 @@ curl "http://localhost:35248/api/settings"
 
 ---
 
-### Unified Search: `/api/search`
+### Unified Search & Article Retrieval: `/api`, `/api/search`, `/api/article`
 
-Searches across historical events, entity labels, Wikipedia sections, and media items.
+A unified handler services `/api`, `/api/search`, and `/api/article`. When given article or entity identifiers (`id`, `article_id`, or `entity_id`), it returns full article sections. When given query text, coordinates, or time parameters, it performs unified multi-signal search.
 
-**Query Parameters:**
+#### Search Query Parameters:
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
@@ -297,7 +296,7 @@ Searches across historical events, entity labels, Wikipedia sections, and media 
 *   `H`: Hybrid multi-signal match (RRF fusion).
 *   `M`: Media match (books, musical scores).
 
-**Examples:**
+**Search Examples:**
 ```bash
 # Search events around Alexandria in 48 BCE
 curl "http://localhost:35248/api/search?latitude=31.2001&longitude=29.9187&radius=50&year=-48"
@@ -309,13 +308,7 @@ curl "http://localhost:35248/api/search?query=Archimedes&latitude=37.0755&longit
 curl "http://localhost:35248/api/search?query=Bach&mode=media"
 ```
 
----
-
-### Article Retrieval: `GET /api/article`
-
-Retrieves full structured sections, coordinates, timestamps, and attached media for an entity or article.
-
-**Query Parameters:**
+#### Article Retrieval Parameters:
 *   `id`: Wikipedia article ID or Wikidata QID integer (e.g. `8467` for Q8467).
 *   `article_id`: Specifically filter by Wikipedia article ID.
 *   `entity_id`: Specifically filter by Wikidata QID integer.
@@ -366,18 +359,6 @@ curl "http://localhost:35248/tiles/14/8711/5684.pbf"
 Serves Terrarium-encoded PNG elevation tiles for 3D terrain rendering and dynamic client-side contour generation:
 ```bash
 curl "http://localhost:35248/tiles/elevations/4/8/5.png"
-```
-
-#### 4. Extract Map Centroids: `GET /api/map?latitude={lat}&longitude={lon}`
-Extracts vector features from intersecting map tiles within a given radius, returning centroids, bounding boxes, layers, and properties:
-```bash
-curl "http://localhost:35248/api/map?latitude=41.8902&longitude=12.4922&radius=500"
-```
-
-#### 5. Extract Map Feature by ID: `GET /api/map?id={id}&latitude={lat}&longitude={lon}`
-Decodes and returns the full geometry coordinates and attributes of a specific vector feature:
-```bash
-curl "http://localhost:35248/api/map?id=1234567:buildings&latitude=41.8902&longitude=12.4922"
 ```
 
 ---
