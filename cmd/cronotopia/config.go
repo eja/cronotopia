@@ -32,6 +32,7 @@ type Config struct {
 	logFile             string
 	webHost             string
 	webPort             int
+	corpusImport        string
 	wikipediaImport     string
 	wikidataImport      string
 	wikiliteImport      string
@@ -41,6 +42,7 @@ type Config struct {
 	ggufImport          string
 	aiAnn               bool
 	aiAnnSize           int
+	aiAnnSync           bool
 	aiApi               bool
 	aiApiKey            string
 	aiApiUrl            string

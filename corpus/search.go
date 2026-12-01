@@ -184,9 +184,15 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 			},
 		})
 
-		if res.EntityID == 0 || seenEntity[res.EntityID] {
+		dedupKey := res.EntityID
+		if dedupKey == 0 {
+			dedupKey = -res.ArticleID
+		}
+
+		if seenEntity[dedupKey] {
 			continue
 		}
+		seenEntity[dedupKey] = true
 
 		seenEntity[res.EntityID] = true
 		res.Snippet = Snippet(res.Content, 160)

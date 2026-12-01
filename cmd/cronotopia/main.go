@@ -24,7 +24,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.11.29"
+	Version = "8.12.1"
 )
 
 var (
@@ -38,6 +38,7 @@ func main() {
 	flag.BoolVar(&options.dbShell, "db-shell", false, "Start interactive SQLite shell")
 	flag.BoolVar(&options.compress, "compress", false, "Compress database (-db) to seekable zstd")
 	flag.BoolVar(&options.decompress, "decompress", false, "Decompress database (-db) from seekable zstd")
+	flag.StringVar(&options.corpusImport, "import-corpus", "", "Append pre-structured corpus from JSON Lines file (.jsonl, .gz, .bz2)")
 	flag.StringVar(&options.wikidataImport, "import-wikidata", "", "Wikidata dump URL or file (.json, .gz, .bz2)")
 	flag.StringVar(&options.wikipediaImport, "import-wikipedia", "", "Wikipedia Enterprise HTML dump URL or tar.gz file")
 	flag.StringVar(&options.wikiliteImport, "import-wikilite", "", "Import pre-indexed Wikilite SQLite database")
@@ -50,6 +51,7 @@ func main() {
 	flag.BoolVar(&options.aiSync, "ai-sync", false, "Generate vector embeddings for imported articles")
 	flag.BoolVar(&options.aiAnn, "ai-ann", true, "Generate ANN clustered vector index")
 	flag.IntVar(&options.aiAnnSize, "ai-ann-size", 64, "MRL Matryoshka dimensionality")
+	flag.BoolVar(&options.aiAnnSync, "ai-ann-sync", false, "Generate ANN index only for missing sections")
 	flag.BoolVar(&options.aiApi, "ai-api", false, "Use HTTP API for embeddings")
 	flag.StringVar(&options.aiApiKey, "ai-api-key", "", "API Key for AI provider")
 	flag.StringVar(&options.aiApiUrl, "ai-api-url", "http://localhost:9931/v1/embeddings", "AI API URL")
@@ -119,7 +121,8 @@ func main() {
 		return
 	}
 
-	readOnly := !options.aiSync &&
+	readOnly := !options.aiSync && !options.aiAnnSync &&
+		options.corpusImport == "" &&
 		options.wikipediaImport == "" &&
 		options.wikidataImport == "" &&
 		options.wikiliteImport == "" &&
@@ -148,6 +151,14 @@ func main() {
 			log.Fatalf("Model import error: %v", err)
 		}
 		log.Println("Model imported into database.")
+		return
+	}
+
+	if options.corpusImport != "" {
+		if err := corpus.ImportCorpus(handler.Pool, options.corpusImport); err != nil {
+			log.Fatalf("Corpus import error: %v", err)
+		}
+		log.Println("Corpus import completed successfully.")
 		return
 	}
 
@@ -249,6 +260,17 @@ func main() {
 			log.Fatalf("Embeddings processing error: %v", err)
 		}
 		log.Println("AI sync completed successfully.")
+		return
+	}
+
+	if options.aiAnnSync {
+		if aiEngine == nil {
+			log.Fatalf("AI engine failed to initialize: %v", initErr)
+		}
+		if err := aiEngine.SyncANN(handler.Pool); err != nil {
+			log.Fatalf("ANN sync error: %v", err)
+		}
+		log.Println("ANN sync completed successfully.")
 		return
 	}
 
