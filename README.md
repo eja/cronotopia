@@ -16,7 +16,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 
 *   **`acta`:** The 4D Spatiotemporal Knowledge Graph. Ingests Wikidata dumps, manages entities, computes Julian day calendar mathematics, builds geospatial R\*Tree indices, and executes space-time event queries.
 *   **`atlas`:** Cartographic substrate. Manages vector map tiles (PMTiles), raster elevation heightmaps (NOAA ETOPO DEM), MVT Protocol Buffer parsing, and geometric calculations (Haversine distance, bounding boxes, tile coordinates).
-*   **`corpus`:** Encyclopedic text and semantic search. Manages Wikipedia articles, structured sections, SQLite FTS5 full-text indices, GGUF model ingestion, native transformer inference (Qwen3), vector embeddings, Approximate Nearest Neighbor (ANN) clustering, and Reciprocal Rank Fusion (RRF) hybrid search.
+*   **`corpus`:** Encyclopedic text and semantic search. Manages Wikipedia articles, custom text corpora, structured sections, SQLite FTS5 full-text indices, GGUF model ingestion, native transformer inference (Qwen3), vector embeddings, Approximate Nearest Neighbor (ANN) clustering, and Reciprocal Rank Fusion (RRF) hybrid search.
 *   **`media`:** Primary document archives. Stores and streams paginated books and interactive musical scores (MusicXML) with HTTP byte-range request support.
 *   **`vfs`:** Transparent, zero-extraction, random-access virtual file system for seekable compressed Zstandard (`.zst`) SQLite files.
 *   **`web`:** Standalone web presentation and API layer. Embeds frontend assets (MapLibre GL, alphaTab, fonts), dynamically detects database capabilities, adapts UI layouts accordingly (including mapless mode), provides unified REST endpoints, and exposes the Model Context Protocol (MCP) server.
@@ -36,6 +36,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 *   **Data Ingestion Pipelines:**
     *   **Wikidata:** Parallel streaming ingestion of large Wikidata JSON dumps extracting temporal events, coordinates, and entity links.
     *   **Wikipedia:** Ingestion of Wikipedia Enterprise HTML dumps into structured sections and articles indexed with SQLite FTS5.
+    *   **Corpus:** Append-only ingestion of pre-structured JSON Lines files (`.jsonl`, `.gz`, `.bz2`) into articles and sections with incremental FTS5 indexing and automatic 100M ID namespace segregation.
     *   **PMTiles:** Ingestion of vector map tiles up to configurable zoom levels.
     *   **NOAA ETOPO:** Ingestion of ETOPO GeoTIFF elevation rasters into Terrarium-encoded PNG elevation tiles for 3D terrain and dynamic contour generation.
     *   **Media:** Ingestion of external media databases (books, scores).
@@ -45,6 +46,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
     *   Native pure-Go transformer inference on CPU for query embeddings at search time.
     *   Low-RAM layer-by-layer reading directly from SQLite BLOBs or full memory caching.
     *   Approximate Nearest Neighbor (ANN) index clustering with Matryoshka Representation Learning (MRL) dimension reduction.
+    *   Lightweight incremental ANN synchronization (`--ai-ann-sync`) to index new passages without writing heavy full-dimensional vectors.
     *   Hybrid retrieval combining BM25 full-text scoring, vector cosine distance, and spatio-temporal filters via Reciprocal Rank Fusion (RRF).
     *   Optional external HTTP embedding API integration.
 *   **Spatio-Temporal Indexing:** SQLite R\*Trees for geographic bounding-box queries, Haversine distance ranking, and Julian day calendar conversions supporting astronomical years (exact, before, after).
@@ -79,15 +81,21 @@ The compiled binary will be placed at `./build/cronotopia`.
 ## Usage
 
 Cronotopia operates in one of five modes:
-1.  **Import Mode:** Triggered by any `--import-*` flag. Runs the ingestion pipeline and exits.
+1.  **Import Mode:** Triggered by any `--import-*` flag (e.g., `--import-corpus`, `--import-wikipedia`). Runs the ingestion pipeline and exits.
 2.  **Compression Mode:** Triggered by `--compress` or `--decompress`. Converts databases to/from seekable Zstandard format and exits.
-3.  **AI Sync Mode:** Triggered by `--ai-sync`. Generates vector embeddings and builds the ANN index for pending sections, then exits.
+3.  **AI Sync Mode:** Triggered by `--ai-sync` (full vectors and complete ANN clustering) or `--ai-ann-sync` (incremental ANN-only sync without storing full vectors), then exits.
 4.  **Interactive Shell Mode:** Triggered by `--db-shell`. Launches an interactive SQLite terminal.
 5.  **Server Mode:** Default mode. Initializes the AI engine and starts the web interface, tile server, media server, REST API, and MCP endpoint.
 
 ---
 
 ### 1. Data Ingestion
+
+#### Import Pre-structured Corpus (JSONL)
+```bash
+# Supports uncompressed .jsonl, .gz, or .bz2 compressed files
+./build/cronotopia --db cronotopia.db --import-corpus ./my-corpus.jsonl.gz
+```
 
 #### Import Wikidata Dump
 ```bash
@@ -138,20 +146,24 @@ Cronotopia supports transparent, zero-extraction reading from seekable Zstandard
 ./build/cronotopia --db cronotopia.db.zst --decompress
 ```
 
-> **Note:** Compressed databases (`.zst`) are strictly read-only. Data ingestion and `--ai-sync` require an uncompressed database.
+> **Note:** Compressed databases (`.zst`) are strictly read-only. Data ingestion, `--ai-sync`, and `--ai-ann-sync` require an uncompressed database.
 
 ---
 
-### 3. Embedding Synchronization (`--ai-sync`)
+### 3. Embedding Synchronization (`--ai-sync`, `--ai-ann-sync`)
 
 To generate embeddings and compute the ANN index for imported sections:
 
 ```bash
-# Using local pure-Go inference
+# Full sync: Generate full vectors in the database and build complete ANN clusters
 ./build/cronotopia --db cronotopia.db --ai-sync --ai-ann
 
+# Incremental ANN sync: Process newly imported sections directly into ANN clusters
+# (skips storing heavy 1024-dim vectors in the database, saving disk space)
+./build/cronotopia --db cronotopia.db --ai-ann-sync
+
 # Using an accelerated external OpenAI-compatible embedding API (highly recommended for large datasets)
-./build/cronotopia --db cronotopia.db --ai-sync \
+./build/cronotopia --db cronotopia.db --ai-ann-sync \
   --ai-api --ai-api-url "http://localhost:9931/v1/embeddings" \
   --ai-model "Qwen3-Embedding-0.6B-Q8_0"
 ```
@@ -213,6 +225,7 @@ The web UI will be available at `http://localhost:35248`.
 | `--zoom` | `12` | Max zoom level for PMTiles/ETOPO import. |
 | `--web-host` | `127.0.0.1` | Web and API server listen host. |
 | `--web-port` | `35248` | Web and API server listen port. |
+| `--import-corpus` | `""` | Append pre-structured corpus from JSON Lines file (`.jsonl`, `.gz`, `.bz2`). |
 | `--import-wikidata` | `""` | Path or URL to Wikidata dump (`.json`, `.gz`, `.bz2`). |
 | `--import-wikipedia` | `""` | Path or URL to Wikipedia Enterprise HTML dump (`.tar.gz`). |
 | `--import-wikilite` | `""` | Path to pre-indexed Wikilite SQLite database. |
@@ -221,6 +234,7 @@ The web UI will be available at `http://localhost:35248`.
 | `--import-media` | `""` | Path to media SQLite database to import. |
 | `--import-gguf` | `""` | Path to a GGUF model file. |
 | `--ai-sync` | `false` | Generate vector embeddings and ANN index, then exit. |
+| `--ai-ann-sync` | `false` | Generate ANN index only for missing sections (skips storing full vectors). |
 | `--ai-ann` | `true` | Generate ANN clustered index during embedding sync. |
 | `--ai-ann-size` | `64` | MRL Matryoshka dimension for ANN clustering. |
 | `--ai-cache` | `true` | Cache GGUF model weights in memory instead of reading per-layer. |
