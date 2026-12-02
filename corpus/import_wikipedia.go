@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -46,7 +46,7 @@ type rawSection struct {
 }
 
 func ImportWikipedia(pool *sqlitex.Pool, src string) error {
-	log.Printf("Starting Wikipedia Enterprise import from %s...", src)
+	slog.Debug("Starting Wikipedia Enterprise import", "path", src)
 
 	schemaConn := pool.Get(context.Background())
 	if schemaConn == nil {
@@ -102,10 +102,10 @@ func ImportWikipedia(pool *sqlitex.Pool, src string) error {
 		}
 		if header.Typeflag == tar.TypeReg {
 			if err := processWikipediaJSONL(pool, tarReader); err != nil {
-				log.Printf("Error processing %s: %v", header.Name, err)
+				slog.Error("Wikipedia processing error", "name", header.Name, "error", err)
 			}
 			if totalSize > 0 {
-				log.Printf("Processed: %s (%.1f%%)", header.Name, float64(bytesRead)/float64(totalSize)*100.0)
+				slog.Debug("Wikipedia processing", "name", header.Name, "pct", int(float64(bytesRead)/float64(totalSize)*100.0))
 			}
 		}
 	}
@@ -114,14 +114,14 @@ func ImportWikipedia(pool *sqlitex.Pool, src string) error {
 		baseCloser.Close()
 	}
 
-	log.Println("Populating section full text search index (FTS5)...")
+	slog.Debug("Wikipedia populating section full text search index (FTS5)")
 	conn := pool.Get(context.Background())
 	if conn != nil {
 		_ = sqlitex.Execute(conn, "INSERT INTO section_search(section_search) VALUES('rebuild')", nil)
 		pool.Put(conn)
 	}
 
-	log.Println("Wikipedia import finished.")
+	slog.Debug("Wikipedia import finished")
 	return nil
 }
 

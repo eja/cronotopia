@@ -5,17 +5,16 @@ package corpus
 import (
 	"bytes"
 	"context"
+	"cronotopia/vfs"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"cronotopia/vfs"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -47,6 +46,11 @@ type VectorDistance struct {
 	Distance      float32
 }
 
+type annItem struct {
+	id  int
+	emb []float32
+}
+
 func NewEngine(cfg Config) *Engine {
 	return &Engine{
 		config: cfg,
@@ -61,7 +65,6 @@ func InitSchema(conn *sqlite.Conn) error {
 			title TEXT
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_articles_entity ON articles(entity_id);`,
-
 		`CREATE TABLE IF NOT EXISTS sections (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			article_id INTEGER NOT NULL,
@@ -70,14 +73,12 @@ func InitSchema(conn *sqlite.Conn) error {
 			pow INTEGER DEFAULT 0
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_sections_article ON sections(article_id);`,
-
 		`CREATE VIRTUAL TABLE IF NOT EXISTS section_search USING fts5(
 			title,
 			content,
 			content='sections',
 			content_rowid='id'
 		);`,
-
 		`CREATE TABLE IF NOT EXISTS vectors (
 			id INTEGER PRIMARY KEY,
 			embedding BLOB
@@ -101,7 +102,6 @@ func InitSchema(conn *sqlite.Conn) error {
 			chunk_id INTEGER NOT NULL,
 			PRIMARY KEY(centroid_id, chunk_id)
 		) WITHOUT ROWID;`,
-
 		`CREATE TABLE IF NOT EXISTS tensors (
 			layer INTEGER NOT NULL,
 			name TEXT NOT NULL,
@@ -110,7 +110,6 @@ func InitSchema(conn *sqlite.Conn) error {
 			data BLOB NOT NULL
 		);`,
 	}
-
 	for _, s := range sqls {
 		if err := sqlitex.ExecuteTransient(conn, s, nil); err != nil {
 			return fmt.Errorf("error creating corpus schema: %w", err)
@@ -125,27 +124,22 @@ func (e *Engine) Init(conn *sqlite.Conn) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
 	schema := vfs.TableSchema(conn, "tensors")
 	if !HasModel(conn, schema) {
 		return fmt.Errorf("no AI model found in database")
 	}
-
 	metaJSON := vfs.GetSetting(conn, "ai_metadata")
 	if metaJSON == "" {
 		return fmt.Errorf("ai_metadata not found in database")
 	}
-
 	var meta map[string]any
 	if err := json.Unmarshal([]byte(metaJSON), &meta); err != nil {
 		return fmt.Errorf("failed to unmarshal metadata: %w", err)
 	}
-
 	tensors, err := LoadTensorInfos(conn, schema)
 	if err != nil {
 		return fmt.Errorf("failed to load tensor info: %w", err)
 	}
-
 	p := &GGUFParser{
 		Metadata: meta,
 		Tensors:  tensors,
@@ -153,7 +147,6 @@ func (e *Engine) Init(conn *sqlite.Conn) error {
 			return GetTensorBlob(conn, schema, rowID, offset, dest)
 		},
 	}
-
 	tok, err := loadTokenizer(p)
 	if err != nil {
 		return fmt.Errorf("failed to load tokenizer: %w", err)
@@ -162,8 +155,7 @@ func (e *Engine) Init(conn *sqlite.Conn) error {
 	if err != nil {
 		return fmt.Errorf("failed to load model: %w", err)
 	}
-	log.Println("AI model using cache:", e.config.Cache)
-
+	slog.Debug("AI model", "cache", e.config.Cache)
 	e.tok = tok
 	e.mdl = mdl
 	return nil
@@ -175,11 +167,9 @@ func (e *Engine) Embeddings(input string) ([]float32, error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
 	if e.tok == nil || e.mdl == nil {
 		return nil, fmt.Errorf("local AI model not loaded")
 	}
-
 	ids := e.tok.encode(input)
 	if len(ids) == 0 {
 		return nil, fmt.Errorf("empty input tokens")
@@ -201,7 +191,6 @@ func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-
 	payload := reqPayload{Model: e.config.Model, Input: []string{input}}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(context.TODO(), "POST", e.config.ApiUrl, bytes.NewBuffer(body))
@@ -212,14 +201,12 @@ func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
 	if e.config.ApiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+e.config.ApiKey)
 	}
-
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-
 	var res respPayload
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return nil, err
@@ -237,14 +224,12 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		return fmt.Errorf("failed to get connection")
 	}
 	defer pool.Put(conn)
-
 	if err := InitSchema(conn); err != nil {
 		return err
 	}
-
 	var pendingSectionIDs []int
 	err := sqlitex.Execute(conn, `
-		SELECT s.id FROM sections s 
+		SELECT s.id FROM sections s
 		WHERE s.id NOT IN (SELECT id FROM vectors)
 		ORDER BY s.id
 	`, &sqlitex.ExecOptions{
@@ -256,40 +241,33 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 	if err != nil {
 		return err
 	}
-
 	total := len(pendingSectionIDs)
-	log.Printf("Processing embeddings for %d sections...", total)
+	slog.Debug("Processing embeddings", "sections", total)
 	if total == 0 {
 		return nil
 	}
-
 	artSchema := vfs.TableSchema(conn, "articles")
 	secSchema := vfs.TableSchema(conn, "sections")
-
 	for i := 0; i < total; i += batchSize {
 		end := min(i+batchSize, total)
 		chunkIDs := pendingSectionIDs[i:end]
-
 		placeholders := make([]string, len(chunkIDs))
 		args := make([]any, len(chunkIDs))
 		for idx, id := range chunkIDs {
 			placeholders[idx] = "?"
 			args[idx] = id
 		}
-
 		type secItem struct {
 			id   int
 			text string
 		}
 		var items []secItem
-
 		query := fmt.Sprintf(`
 			SELECT s.id, COALESCE(a.title, s.title), s.content
 			FROM %s.sections s
 			LEFT JOIN %s.articles a ON s.article_id = a.id
 			WHERE s.id IN (%s)
 		`, secSchema, artSchema, strings.Join(placeholders, ","))
-
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -300,18 +278,16 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 				return nil
 			},
 		})
-
 		endTx, txErr := sqlitex.ImmediateTransaction(conn)
 		if txErr != nil {
-			log.Printf("Transaction start error: %v", txErr)
+			slog.Error("Transaction start error", "error", txErr)
 			continue
 		}
-
 		inserted := 0
 		for _, item := range items {
 			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
 			if err != nil {
-				log.Printf("Embedding error for section %d: %v", item.id, err)
+				slog.Error("Embedding error", "section", item.id, "error", err)
 				continue
 			}
 			if len(emb) == 0 {
@@ -321,20 +297,18 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 				Args: []any{item.id, Float32ToBytes(emb)},
 			})
 			if insertErr != nil {
-				log.Printf("Vector insert error for section %d: %v", item.id, insertErr)
+				slog.Error("Vector insert error", "section", item.id, "error", insertErr)
 			} else {
 				inserted++
 			}
 		}
-
 		var commitErr error
 		endTx(&commitErr)
 		if commitErr != nil {
-			log.Printf("Transaction commit error: %v", commitErr)
+			slog.Error("Transaction commit error", "error", commitErr)
 		}
-		log.Printf("Embedding progress: %d/%d (%.1f%%) — %d vectors written", end, total, float64(end)/float64(total)*100.0, inserted)
+		slog.Debug("Embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
 	}
-
 	if e.config.Ann {
 		return e.ProcessANN(conn)
 	}
@@ -346,18 +320,11 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 	if size <= 0 {
 		size = 64
 	}
-
 	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_index", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_chunks", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_centroids", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_centroid_chunks", nil)
-
-	type mrlItem struct {
-		id  int
-		emb []float32
-	}
-	var items []mrlItem
-
+	var items []annItem
 	_ = sqlitex.Execute(conn, "SELECT id, embedding FROM vectors ORDER BY id", &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			b := make([]byte, stmt.ColumnLen(1))
@@ -369,38 +336,36 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 			cut := make([]float32, size)
 			copy(cut, full[:size])
 			l2Norm(cut)
-			items = append(items, mrlItem{id: int(stmt.ColumnInt64(0)), emb: cut})
+			items = append(items, annItem{id: int(stmt.ColumnInt64(0)), emb: cut})
 			return nil
 		},
 	})
+	return e.buildANNIndex(conn, items, size)
+}
 
+func (e *Engine) buildANNIndex(conn *sqlite.Conn, items []annItem, size int) error {
 	total := len(items)
 	if total == 0 {
 		return nil
 	}
-
 	const vectorsPerCentroid = 2500
 	k := total / vectorsPerCentroid
 	if k < 1 {
 		k = 1
 	}
-
 	centroids := make([][]float32, k)
 	for i := range k {
 		centroids[i] = make([]float32, size)
 		copy(centroids[i], items[(i*total)/k].emb)
 	}
-
 	assignments := make([]int, total)
 	workers := e.config.Threads
 	if workers <= 0 {
 		workers = 4
 	}
-
 	for iter := 0; iter < 10; iter++ {
 		var wg sync.WaitGroup
 		chunk := (total + workers - 1) / workers
-
 		for w := 0; w < workers; w++ {
 			s := w * chunk
 			endIdx := min(s+chunk, total)
@@ -425,7 +390,6 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 			}(s, endIdx)
 		}
 		wg.Wait()
-
 		next := make([][]float32, k)
 		counts := make([]int, k)
 		for i := range k {
@@ -445,31 +409,26 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 			}
 		}
 	}
-
 	endTx, err := sqlitex.ImmediateTransaction(conn)
 	if err != nil {
 		return err
 	}
 	defer endTx(&err)
-
 	for cIdx, c := range centroids {
 		_ = sqlitex.Execute(conn, "INSERT INTO vectors_ann_centroids (id, centroid) VALUES (?, ?)", &sqlitex.ExecOptions{
 			Args: []any{cIdx + 1, Float32ToBytes(c)},
 		})
 	}
-
-	groups := make([][]mrlItem, k)
+	groups := make([][]annItem, k)
 	for i, it := range items {
 		groups[assignments[i]] = append(groups[assignments[i]], it)
 	}
-
 	var chunkID int
 	for cIdx, group := range groups {
 		for start := 0; start < len(group); start += vectorsPerCentroid {
 			end := min(start+vectorsPerCentroid, len(group))
 			sub := group[start:end]
 			chunkID++
-
 			var chunkBlob []byte
 			for pos, it := range sub {
 				chunkBlob = append(chunkBlob, Float32ToBytes(it.emb)...)
@@ -477,7 +436,6 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 					Args: []any{chunkID, pos, it.id},
 				})
 			}
-
 			_ = sqlitex.Execute(conn, "INSERT INTO vectors_ann_chunks (id, chunk) VALUES (?, ?)", &sqlitex.ExecOptions{
 				Args: []any{chunkID, chunkBlob},
 			})
@@ -486,42 +444,58 @@ func (e *Engine) ProcessANN(conn *sqlite.Conn) error {
 			})
 		}
 	}
-
-	log.Printf("ANN indexing complete with %d centroids and %d chunks.", k, chunkID)
+	slog.Debug("ANN indexing complete", "centroids", k, "chunks", chunkID)
 	return nil
 }
 
+func hasTableRows(conn *sqlite.Conn, table string) bool {
+	schema := vfs.TableSchema(conn, table)
+	if !vfs.HasSchemaTable(conn, schema, table) {
+		return false
+	}
+	var exists bool
+	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT 1 FROM %s.%s LIMIT 1", schema, table), &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			exists = true
+			return nil
+		},
+	})
+	return exists
+}
+
 func (e *Engine) HasANN(conn *sqlite.Conn) bool {
-	schema := vfs.TableSchema(conn, "vectors_ann_index")
-	return vfs.HasSchemaTable(conn, schema, "vectors_ann_index")
+	return hasTableRows(conn, "vectors_ann_index")
+}
+
+func (e *Engine) HasANNCentroids(conn *sqlite.Conn) bool {
+	return hasTableRows(conn, "vectors_ann_centroids")
+}
+
+func (e *Engine) HasVectors(conn *sqlite.Conn) bool {
+	return hasTableRows(conn, "vectors")
 }
 
 func (e *Engine) SearchAnn(conn *sqlite.Conn, vectors []float32, size int, limit int) ([]VectorDistance, error) {
 	if size <= 0 || size > len(vectors) {
 		size = len(vectors)
 	}
-
 	mrlQuery := make([]float32, size)
 	copy(mrlQuery, vectors[:size])
 	l2Norm(mrlQuery)
-
 	centSchema := vfs.TableSchema(conn, "vectors_ann_centroids")
 	chunkSchema := vfs.TableSchema(conn, "vectors_ann_chunks")
 	linkSchema := vfs.TableSchema(conn, "vectors_ann_centroid_chunks")
-
 	type centroidDist struct {
 		id   int
 		dist float32
 	}
 	var cDists []centroidDist
-
 	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT id, centroid FROM %s.vectors_ann_centroids", centSchema), &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			cLen := stmt.ColumnLen(1)
 			cBytes := make([]byte, cLen)
 			stmt.ColumnBytes(1, cBytes)
 			cFloats := BytesToFloat32(cBytes)
-
 			if len(cFloats) < size {
 				return nil
 			}
@@ -532,15 +506,12 @@ func (e *Engine) SearchAnn(conn *sqlite.Conn, vectors []float32, size int, limit
 			return nil
 		},
 	})
-
 	if len(cDists) == 0 {
 		return nil, nil
 	}
-
 	sort.Slice(cDists, func(i, j int) bool {
 		return cDists[i].dist > cDists[j].dist
 	})
-
 	totalCentroids := len(cDists)
 	nprobe := totalCentroids / 10
 	if nprobe < 16 {
@@ -552,7 +523,6 @@ func (e *Engine) SearchAnn(conn *sqlite.Conn, vectors []float32, size int, limit
 	if nprobe > totalCentroids {
 		nprobe = totalCentroids
 	}
-
 	var selectedChunks []string
 	for i := 0; i < len(cDists) && i < nprobe; i++ {
 		_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT chunk_id FROM %s.vectors_ann_centroid_chunks WHERE centroid_id = ?", linkSchema), &sqlitex.ExecOptions{
@@ -563,22 +533,18 @@ func (e *Engine) SearchAnn(conn *sqlite.Conn, vectors []float32, size int, limit
 			},
 		})
 	}
-
 	if len(selectedChunks) == 0 {
 		return nil, nil
 	}
-
 	chunkSize := size * 4
 	queryStr := fmt.Sprintf("SELECT id, chunk FROM %s.vectors_ann_chunks WHERE id IN ("+strings.Join(selectedChunks, ",")+")", chunkSchema)
 	var annResults []VectorDistance
-
 	_ = sqlitex.Execute(conn, queryStr, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			chunkID := stmt.ColumnInt64(0)
 			bLen := stmt.ColumnLen(1)
 			chunkBlob := make([]byte, bLen)
 			stmt.ColumnBytes(1, chunkBlob)
-
 			for pos := 0; pos+chunkSize <= len(chunkBlob); pos += chunkSize {
 				storedFloats := BytesToFloat32(chunkBlob[pos : pos+chunkSize])
 				annResults = append(annResults, VectorDistance{
@@ -590,55 +556,143 @@ func (e *Engine) SearchAnn(conn *sqlite.Conn, vectors []float32, size int, limit
 			return nil
 		},
 	})
-
 	sort.Slice(annResults, func(i, j int) bool {
 		return annResults[i].Distance > annResults[j].Distance
 	})
-
 	if limit > 0 && len(annResults) > limit {
 		annResults = annResults[:limit]
 	}
 	return annResults, nil
 }
 
+func (e *Engine) SearchVectorsLinear(conn *sqlite.Conn, vectors []float32, size int, limit int) ([]VectorDistance, error) {
+	if size <= 0 || size > len(vectors) {
+		size = len(vectors)
+	}
+	mrlQuery := make([]float32, size)
+	copy(mrlQuery, vectors[:size])
+	l2Norm(mrlQuery)
+	vecSchema := vfs.TableSchema(conn, "vectors")
+	var results []VectorDistance
+	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT id, embedding FROM %s.vectors", vecSchema), &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			b := make([]byte, stmt.ColumnLen(1))
+			stmt.ColumnBytes(1, b)
+			full := BytesToFloat32(b)
+			if len(full) < size {
+				return nil
+			}
+			cut := make([]float32, size)
+			copy(cut, full[:size])
+			l2Norm(cut)
+			results = append(results, VectorDistance{
+				ID:       stmt.ColumnInt64(0),
+				Distance: dot(mrlQuery, cut),
+			})
+			return nil
+		},
+	})
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].Distance > results[j].Distance
+	})
+	if limit > 0 && len(results) > limit {
+		results = results[:limit]
+	}
+	return results, nil
+}
+
+func (e *Engine) bootstrapANN(conn *sqlite.Conn, size int, secSchema, artSchema string) error {
+	const batchSize = 250
+	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_index", nil)
+	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_chunks", nil)
+	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_centroids", nil)
+	_ = sqlitex.Execute(conn, "DELETE FROM vectors_ann_centroid_chunks", nil)
+	var sectionIDs []int
+	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT id FROM %s.sections ORDER BY id", secSchema), &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			sectionIDs = append(sectionIDs, int(stmt.ColumnInt64(0)))
+			return nil
+		},
+	})
+	total := len(sectionIDs)
+	slog.Debug("Bootstrapping ANN (no centroids found)", "total", total)
+	if total == 0 {
+		return nil
+	}
+	var items []annItem
+	for i := 0; i < total; i += batchSize {
+		end := min(i+batchSize, total)
+		chunkIDs := sectionIDs[i:end]
+		placeholders := make([]string, len(chunkIDs))
+		args := make([]any, len(chunkIDs))
+		for idx, id := range chunkIDs {
+			placeholders[idx] = "?"
+			args[idx] = id
+		}
+		type secItem struct {
+			id   int
+			text string
+		}
+		var batch []secItem
+		query := fmt.Sprintf(`
+			SELECT s.id, COALESCE(a.title, s.title), s.content
+			FROM %s.sections s
+			LEFT JOIN %s.articles a ON s.article_id = a.id
+			WHERE s.id IN (%s)
+		`, secSchema, artSchema, strings.Join(placeholders, ","))
+		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
+			Args: args,
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				batch = append(batch, secItem{
+					id:   int(stmt.ColumnInt64(0)),
+					text: stmt.ColumnText(1) + "\n\n" + stmt.ColumnText(2),
+				})
+				return nil
+			},
+		})
+		for _, item := range batch {
+			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
+			if err != nil {
+				slog.Error("Embedding error", "section", item.id, "error", err)
+				continue
+			}
+			if len(emb) < size {
+				continue
+			}
+			cut := make([]float32, size)
+			copy(cut, emb[:size])
+			l2Norm(cut)
+			items = append(items, annItem{id: item.id, emb: cut})
+		}
+		slog.Debug("ANN bootstrap embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0))
+	}
+	return e.buildANNIndex(conn, items, size)
+}
+
 func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 	const batchSize = 250
 	const vectorsPerCentroid = 2500
-
 	conn := pool.Get(context.Background())
 	if conn == nil {
 		return fmt.Errorf("failed to get connection")
 	}
 	defer pool.Put(conn)
-
 	if err := InitSchema(conn); err != nil {
 		return err
 	}
-
-	vecSchema := vfs.TableSchema(conn, "vectors")
-	var hasVectors bool
-	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT 1 FROM %s.vectors LIMIT 1", vecSchema), &sqlitex.ExecOptions{
-		ResultFunc: func(stmt *sqlite.Stmt) error {
-			hasVectors = true
-			return nil
-		},
-	})
-	if hasVectors {
+	if e.HasVectors(conn) {
 		return fmt.Errorf("vectors table is not empty; cannot proceed when full vectors already exist")
 	}
-
 	size := e.config.AnnSize
 	if size <= 0 {
 		size = 64
 	}
-
 	centSchema := vfs.TableSchema(conn, "vectors_ann_centroids")
 	annIndexSchema := vfs.TableSchema(conn, "vectors_ann_index")
 	chunkSchema := vfs.TableSchema(conn, "vectors_ann_chunks")
 	linkSchema := vfs.TableSchema(conn, "vectors_ann_centroid_chunks")
 	secSchema := vfs.TableSchema(conn, "sections")
 	artSchema := vfs.TableSchema(conn, "articles")
-
 	type centroidInfo struct {
 		id  int
 		emb []float32
@@ -659,16 +713,14 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 		return fmt.Errorf("failed to load centroids: %w", err)
 	}
 	if len(centroids) == 0 {
-		return fmt.Errorf("no ANN centroids found; run full --ai-sync once first to initialize clusters")
+		return e.bootstrapANN(conn, size, secSchema, artSchema)
 	}
-
 	var pendingSectionIDs []int
 	queryPending := fmt.Sprintf(`
 		SELECT s.id FROM %s.sections s
 		WHERE s.id NOT IN (SELECT vectors_id FROM %s.vectors_ann_index)
 		ORDER BY s.id
 	`, secSchema, annIndexSchema)
-
 	err = sqlitex.Execute(conn, queryPending, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			pendingSectionIDs = append(pendingSectionIDs, int(stmt.ColumnInt64(0)))
@@ -678,13 +730,11 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 	if err != nil {
 		return fmt.Errorf("failed to find pending sections: %w", err)
 	}
-
 	total := len(pendingSectionIDs)
-	log.Printf("Syncing ANN for %d missing sections (skipping full vectors)...", total)
+	slog.Debug("Syncing ANN (skipping full vectors)...", "total", total)
 	if total == 0 {
 		return nil
 	}
-
 	var maxChunkID int64
 	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT COALESCE(MAX(id), 0) FROM %s.vectors_ann_chunks", chunkSchema), &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -692,13 +742,11 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 			return nil
 		},
 	})
-
 	type activeChunk struct {
 		chunkID int64
 		count   int
 	}
 	centroidActiveChunks := make(map[int]*activeChunk)
-
 	for _, c := range centroids {
 		var lastChunkID int64
 		_ = sqlitex.Execute(conn, fmt.Sprintf(`
@@ -712,7 +760,6 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 				return nil
 			},
 		})
-
 		if lastChunkID > 0 {
 			var vectorCount int
 			_ = sqlitex.Execute(conn, fmt.Sprintf(`
@@ -727,31 +774,26 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 			centroidActiveChunks[c.id] = &activeChunk{chunkID: lastChunkID, count: vectorCount}
 		}
 	}
-
 	for i := 0; i < total; i += batchSize {
 		end := min(i+batchSize, total)
 		chunkIDs := pendingSectionIDs[i:end]
-
 		placeholders := make([]string, len(chunkIDs))
 		args := make([]any, len(chunkIDs))
 		for idx, id := range chunkIDs {
 			placeholders[idx] = "?"
 			args[idx] = id
 		}
-
 		type secItem struct {
 			id   int
 			text string
 		}
 		var items []secItem
-
 		query := fmt.Sprintf(`
 			SELECT s.id, COALESCE(a.title, s.title), s.content
 			FROM %s.sections s
 			LEFT JOIN %s.articles a ON s.article_id = a.id
 			WHERE s.id IN (%s)
 		`, secSchema, artSchema, strings.Join(placeholders, ","))
-
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -762,28 +804,24 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 				return nil
 			},
 		})
-
 		endTx, txErr := sqlitex.ImmediateTransaction(conn)
 		if txErr != nil {
-			log.Printf("Transaction start error: %v", txErr)
+			slog.Error("Transaction start error", "error", txErr)
 			continue
 		}
-
 		inserted := 0
 		for _, item := range items {
 			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
 			if err != nil {
-				log.Printf("Embedding error for section %d: %v", item.id, err)
+				slog.Error("Embedding error", "section", item.id, "error", err)
 				continue
 			}
 			if len(emb) < size {
 				continue
 			}
-
 			cut := make([]float32, size)
 			copy(cut, emb[:size])
 			l2Norm(cut)
-
 			bestCentroid := centroids[0].id
 			var bestSim float32 = -2.0
 			for _, c := range centroids {
@@ -793,13 +831,11 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 					bestCentroid = c.id
 				}
 			}
-
 			ac := centroidActiveChunks[bestCentroid]
 			if ac == nil || ac.count >= vectorsPerCentroid {
 				maxChunkID++
 				ac = &activeChunk{chunkID: maxChunkID, count: 0}
 				centroidActiveChunks[bestCentroid] = ac
-
 				_ = sqlitex.Execute(conn, "INSERT INTO vectors_ann_chunks (id, chunk) VALUES (?, ?)", &sqlitex.ExecOptions{
 					Args: []any{ac.chunkID, []byte{}},
 				})
@@ -807,9 +843,7 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 					Args: []any{bestCentroid, ac.chunkID},
 				})
 			}
-
 			cutBytes := Float32ToBytes(cut)
-
 			_ = sqlitex.Execute(conn, "UPDATE vectors_ann_chunks SET chunk = chunk || ? WHERE id = ?", &sqlitex.ExecOptions{
 				Args: []any{cutBytes, ac.chunkID},
 			})
@@ -819,15 +853,13 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 			ac.count++
 			inserted++
 		}
-
 		var commitErr error
 		endTx(&commitErr)
 		if commitErr != nil {
-			log.Printf("Transaction commit error: %v", commitErr)
+			slog.Error("Transaction commit error", "error", commitErr)
 		}
-		log.Printf("ANN sync progress: %d/%d (%.1f%%) — %d indexed", end, total, float64(end)/float64(total)*100.0, inserted)
+		slog.Debug("ANN sync progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
 	}
-
-	log.Printf("ANN sync complete: %d sections incrementally indexed.", total)
+	slog.Debug("ANN sync complete", "total", total)
 	return nil
 }

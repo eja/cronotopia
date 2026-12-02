@@ -3,12 +3,13 @@
 package corpus
 
 import (
+	"cronotopia/vfs"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
+	"time"
 	"unicode/utf8"
-
-	"cronotopia/vfs"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -21,6 +22,13 @@ type SectionMatch struct {
 	Content   string
 	Snippet   string
 	Score     float64
+}
+
+type VectorSearchStats struct {
+	Mode          string
+	EmbedDuration time.Duration
+	ScanDuration  time.Duration
+	TotalDuration time.Duration
 }
 
 func SanitizeQuery(query string) string {
@@ -63,24 +71,21 @@ func articlesJoinExprs(conn *sqlite.Conn) (string, string, string) {
 		fmt.Sprintf("LEFT JOIN %s.articles a ON a.id = (SELECT id FROM %s.articles WHERE entity_id = s.entity_id ORDER BY id LIMIT 1)", artSchema, artSchema)
 }
 
-func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionMatch, error) {
+func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionMatch, time.Duration, error) {
+	start := time.Now()
 	sanitized := SanitizeQuery(searchQuery)
 	if sanitized == "" {
-		return nil, nil
+		return nil, time.Since(start), nil
 	}
-
 	ftsSchema := vfs.TableSchema(conn, "section_search")
 	if !vfs.HasSchemaTable(conn, ftsSchema, "section_search") {
-		return nil, nil
+		return nil, time.Since(start), nil
 	}
-
 	secSchema := vfs.TableSchema(conn, "sections")
 	artSchema := vfs.TableSchema(conn, "articles")
-
 	if limit <= 0 {
 		limit = 10
 	}
-
 	sqlQuery := fmt.Sprintf(`
 		SELECT
 			COALESCE(a.entity_id, 0),
@@ -97,9 +102,7 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 		ORDER BY power ASC
 		LIMIT ?
 	`, ftsSchema, secSchema, artSchema)
-
 	var results []SectionMatch
-
 	err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 		Args: []any{sanitized, limit},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -120,51 +123,100 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 		},
 	})
 	if err != nil {
+		return nil, time.Since(start), err
+	}
+	return results, time.Since(start), nil
+}
+
+func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionMatch, error) {
+	results, dur, err := SearchLexicalWithStats(conn, searchQuery, limit)
+	attrs := []any{
+		slog.String("type", "lexical"),
+		slog.Group("target",
+			slog.String("query", searchQuery),
+			slog.Int("limit", limit),
+		),
+		slog.Int("results", len(results)),
+		slog.String("duration", dur.Round(time.Microsecond).String()),
+	}
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+		slog.Error("corpus search", attrs...)
+	} else {
+		slog.Debug("corpus search", attrs...)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return results, nil
 }
 
-func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]SectionMatch, error) {
-	if eng == nil || !eng.HasANN(conn) {
-		return []SectionMatch{}, nil
+func SearchVectorsWithStats(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]SectionMatch, VectorSearchStats, error) {
+	start := time.Now()
+	var stats VectorSearchStats
+	if eng == nil {
+		stats.Mode = "disabled"
+		stats.TotalDuration = time.Since(start)
+		return []SectionMatch{}, stats, nil
 	}
-
 	if limit <= 0 {
 		limit = 10
 	}
-
 	fullQuery := eng.config.ModelPrefixSearch + query
+	embedStart := time.Now()
 	queryEmbedding, err := eng.Embeddings(fullQuery)
+	stats.EmbedDuration = time.Since(embedStart)
 	if err != nil {
-		return nil, err
+		stats.Mode = "error"
+		stats.TotalDuration = time.Since(start)
+		return nil, stats, err
 	}
-
-	topAnnResults, err := eng.SearchAnn(conn, queryEmbedding, eng.config.AnnSize, limit*6)
-	if err != nil {
-		return nil, err
+	scanStart := time.Now()
+	var candidates []VectorDistance
+	switch {
+	case eng.HasANN(conn) && eng.HasANNCentroids(conn):
+		stats.Mode = "ann"
+		candidates, err = eng.SearchAnn(conn, queryEmbedding, eng.config.AnnSize, limit*6)
+		if err != nil {
+			stats.ScanDuration = time.Since(scanStart)
+			stats.TotalDuration = time.Since(start)
+			return nil, stats, err
+		}
+	case eng.HasVectors(conn):
+		stats.Mode = "linear"
+		candidates, err = eng.SearchVectorsLinear(conn, queryEmbedding, eng.config.AnnSize, limit*6)
+		if err != nil {
+			stats.ScanDuration = time.Since(scanStart)
+			stats.TotalDuration = time.Since(start)
+			return nil, stats, err
+		}
+	default:
+		stats.Mode = "none"
+		stats.ScanDuration = time.Since(scanStart)
+		stats.TotalDuration = time.Since(start)
+		return []SectionMatch{}, stats, nil
 	}
-
 	annIndexSchema := vfs.TableSchema(conn, "vectors_ann_index")
 	secSchema := vfs.TableSchema(conn, "sections")
 	artSchema := vfs.TableSchema(conn, "articles")
-
 	results := make([]SectionMatch, 0, limit)
 	seenEntity := make(map[int]bool)
-
-	for _, v := range topAnnResults {
+	for _, v := range candidates {
 		var vectorID int64
-		_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT vectors_id FROM %s.vectors_ann_index WHERE chunk_id = ? AND chunk_position = ? LIMIT 1", annIndexSchema), &sqlitex.ExecOptions{
-			Args: []any{v.ChunkRowID, v.ChunkPosition},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				vectorID = stmt.ColumnInt64(0)
-				return nil
-			},
-		})
+		if v.ID != 0 {
+			vectorID = v.ID
+		} else {
+			_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT vectors_id FROM %s.vectors_ann_index WHERE chunk_id = ? AND chunk_position = ? LIMIT 1", annIndexSchema), &sqlitex.ExecOptions{
+				Args: []any{v.ChunkRowID, v.ChunkPosition},
+				ResultFunc: func(stmt *sqlite.Stmt) error {
+					vectorID = stmt.ColumnInt64(0)
+					return nil
+				},
+			})
+		}
 		if vectorID == 0 {
 			continue
 		}
-
 		var res SectionMatch
 		querySQL := fmt.Sprintf(`
 			SELECT COALESCE(a.entity_id, 0), COALESCE(a.title, s.title), s.content, COALESCE(a.id, 0), s.id
@@ -183,25 +235,54 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 				return nil
 			},
 		})
-
 		dedupKey := res.EntityID
 		if dedupKey == 0 {
 			dedupKey = -res.ArticleID
 		}
-
+		if dedupKey == 0 {
+			dedupKey = -res.SectionID
+		}
 		if seenEntity[dedupKey] {
 			continue
 		}
 		seenEntity[dedupKey] = true
-
-		seenEntity[res.EntityID] = true
+		if res.EntityID != 0 {
+			seenEntity[res.EntityID] = true
+		}
 		res.Snippet = Snippet(res.Content, 160)
 		res.Score = math.Max(0, math.Min(100, float64((v.Distance+1.0)/2.0*100.0)))
 		results = append(results, res)
-
 		if len(results) >= limit {
 			break
 		}
+	}
+	stats.ScanDuration = time.Since(scanStart)
+	stats.TotalDuration = time.Since(start)
+	return results, stats, nil
+}
+
+func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]SectionMatch, error) {
+	results, stats, err := SearchVectorsWithStats(conn, eng, query, limit)
+	attrs := []any{
+		slog.String("type", "semantic"),
+		slog.String("mode", stats.Mode),
+		slog.Group("target",
+			slog.String("query", query),
+			slog.Int("limit", limit),
+		),
+		slog.Int("results", len(results)),
+		slog.String("embeddingDuration", stats.EmbedDuration.Round(time.Microsecond).String()),
+		slog.String("scanningDuration", stats.ScanDuration.Round(time.Microsecond).String()),
+		slog.String("duration", stats.TotalDuration.Round(time.Microsecond).String()),
+	}
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
+		slog.Error("corpus search", attrs...)
+	} else {
+		slog.Debug("corpus search", attrs...)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return results, nil
 }

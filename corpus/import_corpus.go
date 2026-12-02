@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -115,7 +115,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 	curArtID := nextBatchBase(maxArtID)
 	curSecID := nextBatchBase(maxSecID)
 
-	log.Printf("Corpus import ID baselines (100M step) — Articles: %d, Sections: %d", curArtID, curSecID)
+	slog.Debug("Corpus import ID baselines", "articleId", curArtID, "sectionId", curSecID)
 
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 1024*1024)
@@ -133,7 +133,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 
 		var art corpusImportArticle
 		if err := json.Unmarshal(line, &art); err != nil {
-			log.Printf("Skipping invalid JSON line: %v", err)
+			slog.Warn("Corpus skipping invalid JSON line", "error", err)
 			continue
 		}
 
@@ -200,7 +200,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 				return txErr
 			}
 			endTx = sqlitex.Transaction(conn)
-			log.Printf("Imported and indexed %d articles...", count)
+			slog.Debug("Corpus imported and indexed articles", "count", count)
 		}
 	}
 
@@ -214,6 +214,6 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 		return txErr
 	}
 
-	log.Printf("Corpus import complete: %d articles appended and indexed.", count)
+	slog.Debug("Corpus import complete", "total", count)
 	return nil
 }

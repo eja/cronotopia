@@ -4,7 +4,7 @@ package media
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"cronotopia/vfs"
@@ -160,7 +160,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 		return fmt.Errorf("source database does not contain media table")
 	}
 
-	log.Printf("Starting media import from %s...", srcPath)
+	slog.Debug("Media import started", "src", srcPath)
 	start := time.Now()
 
 	stmtInsert := targetConn.Prep(`
@@ -214,7 +214,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 				if err != nil {
 					return fmt.Errorf("transaction reopen error: %w", err)
 				}
-				log.Printf("Imported %d media entries...", count)
+				slog.Debug("Media batch imported", "count", count)
 			}
 			return nil
 		},
@@ -230,7 +230,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 		return fmt.Errorf("final commit error: %w", finalCommitErr)
 	}
 
-	log.Printf("Media import completed: %d entries in %s", count, time.Since(start).Round(time.Millisecond))
+	slog.Debug("Media import completed", "total", count, "duration", time.Since(start).Round(time.Millisecond).String())
 	return nil
 }
 

@@ -3,67 +3,109 @@
 package acta
 
 import (
-	"errors"
-	"fmt"
-	"math"
-	"sort"
-	"strings"
-
 	"cronotopia/atlas"
 	"cronotopia/corpus"
 	"cronotopia/vfs"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"sort"
+	"strings"
+	"time"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
+func targetAttrs(query string, p SearchParams) map[string]any {
+	m := map[string]any{}
+	if query != "" {
+		m["query"] = query
+	}
+	if p.HasSpace || p.Lat != 0 || p.Lon != 0 {
+		r := p.RadiusKm
+		if r <= 0 {
+			r = 100.0
+		}
+		m["space"] = map[string]any{"lat": p.Lat, "lon": p.Lon, "radius": r}
+	}
+	if p.HasTime || p.Year != 0 || p.Month != 0 || p.Day != 0 {
+		m["time"] = map[string]any{"year": p.Year, "month": p.Month, "day": p.Day, "range": p.Range}
+	}
+	if p.Limit > 0 {
+		m["limit"] = p.Limit
+	}
+	return m
+}
+
 func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
+	start := time.Now()
+	searchType := "events:none"
+	candidates := make([]EventResult, 0)
+	var err error
+	defer func() {
+		if err != nil {
+			slog.Error("search", "type", searchType, "error", err)
+			return
+		}
+		slog.Debug("search", "type", searchType, "target", targetAttrs("", p), "results", len(candidates), "duration", time.Since(start).Round(time.Microsecond).String())
+	}()
+
 	hasSpace := p.HasSpace || (p.Lat != 0 || p.Lon != 0)
 	hasTime := p.HasTime || (p.Year != 0 || p.Month != 0 || p.Day != 0)
-
 	rtreeSchema := vfs.TableSchema(conn, "entity_places_rtree")
 	placeSchema := vfs.TableSchema(conn, "entity_places")
 	timeSchema := vfs.TableSchema(conn, "entity_times")
 	entSchema := vfs.TableSchema(conn, "entities")
 	artSchema := vfs.TableSchema(conn, "articles")
-
+	hasArticles := vfs.HasSchemaTable(conn, artSchema, "articles")
+	articleExpr := func(entityCol string) string {
+		if !hasArticles {
+			return "0"
+		}
+		return fmt.Sprintf("(SELECT a.id FROM %s.articles a WHERE a.entity_id = %s ORDER BY a.id LIMIT 1)", artSchema, entityCol)
+	}
 	if hasSpace && !vfs.HasSchemaTable(conn, rtreeSchema, "entity_places_rtree") {
 		hasSpace = false
 	}
 	if hasTime && !vfs.HasSchemaTable(conn, timeSchema, "entity_times") {
 		hasTime = false
 	}
-
 	if !hasSpace && !hasTime {
 		return []EventResult{}, nil
 	}
-
+	switch {
+	case hasSpace && hasTime:
+		searchType = "events:space+time"
+	case hasSpace:
+		searchType = "events:space"
+	default:
+		searchType = "events:time"
+	}
 	if p.RadiusKm <= 0 {
 		p.RadiusKm = 100.0
 	}
 	if p.Limit <= 0 {
 		p.Limit = 100
 	}
-
 	targetJD := GetTargetJulianDay(p)
-	candidates := make([]EventResult, 0)
 	seenEntity := make(map[int]bool)
-
 	if hasSpace && !hasTime {
 		minLat, maxLat, minLon, maxLon := atlas.BoundingBox(p.Lat, p.Lon, p.RadiusKm)
 		sqlQuery := fmt.Sprintf(`
-			SELECT 
-				p.entity_id, p.prop_code, 
-				p.latitude, p.longitude, 
+			SELECT
+				p.entity_id, p.prop_code,
+				p.latitude, p.longitude,
 				COALESCE(e.title, 'T' || p.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = p.entity_id ORDER BY a.id LIMIT 1), 0)
+				COALESCE(%s, 0)
 			FROM %s.entity_places_rtree r
 			JOIN %s.entity_places p ON r.id = p.id
 			LEFT JOIN %s.entities e ON p.entity_id = e.id
 			WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?
 			LIMIT ?
-		`, artSchema, rtreeSchema, placeSchema, entSchema)
-		err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
+		`, articleExpr("p.entity_id"), rtreeSchema, placeSchema, entSchema)
+		err = sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 			Args: []any{minLat, maxLat, minLon, maxLon, p.Limit * 8},
 			ResultFunc: func(stmt *sqlite.Stmt) error {
 				entID := int(stmt.ColumnInt64(0))
@@ -98,17 +140,16 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			},
 		})
 		if err != nil {
+			candidates = nil
 			return []EventResult{}, err
 		}
 		sort.Slice(candidates, func(i, j int) bool {
 			return candidates[i].DistanceKm < candidates[j].DistanceKm
 		})
-
 	} else if !hasSpace && hasTime {
 		var whereClauses []string
 		var args []any
 		var orderSQL string
-
 		if p.Year != 0 {
 			minJD, maxJD := GetJulianDayBounds(p.Year, p.Month, p.Day)
 			if p.Range == 0 {
@@ -142,29 +183,26 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			args = append(args, p.Day)
 			orderSQL = "t.year DESC"
 		}
-
 		sqlQuery := fmt.Sprintf(`
-			SELECT 
-				t.entity_id, t.prop_code, 
+			SELECT
+				t.entity_id, t.prop_code,
 				t.day, t.month, t.year, t.julian_day,
 				COALESCE(e.title, 'T' || t.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = t.entity_id ORDER BY a.id LIMIT 1), 0)
+				COALESCE(%s, 0)
 			FROM %s.entity_times t
 			LEFT JOIN %s.entities e ON t.entity_id = e.id
 			WHERE %s
 			ORDER BY %s
 			LIMIT ?
-		`, artSchema, timeSchema, entSchema, strings.Join(whereClauses, " AND "), orderSQL)
-
+		`, articleExpr("t.entity_id"), timeSchema, entSchema, strings.Join(whereClauses, " AND "), orderSQL)
 		var finalArgs []any
 		finalArgs = append(finalArgs, args...)
 		if p.Year != 0 && p.Range == 0 {
 			finalArgs = append(finalArgs, targetJD)
 		}
 		finalArgs = append(finalArgs, p.Limit*8)
-
-		err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
+		err = sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 			Args: finalArgs,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
 				entID := int(stmt.ColumnInt64(0))
@@ -178,7 +216,6 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 					timeDiff = int64(math.Abs(float64(jd - targetJD)))
 				}
 				info := GetEntityInfo(conn, entID, 0, 0)
-
 				candidates = append(candidates, EventResult{
 					ID:          entID,
 					ArticleID:   int(stmt.ColumnInt64(8)),
@@ -202,9 +239,9 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			},
 		})
 		if err != nil {
+			candidates = nil
 			return []EventResult{}, err
 		}
-
 		if p.Year != 0 {
 			if p.Range < 0 {
 				sort.Slice(candidates, func(i, j int) bool {
@@ -220,13 +257,11 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 				})
 			}
 		}
-
 	} else {
 		minLat, maxLat, minLon, maxLon := atlas.BoundingBox(p.Lat, p.Lon, p.RadiusKm)
 		var timeClauses []string
 		var timeArgs []any
 		var orderSQL string
-
 		if p.Year != 0 {
 			minJD, maxJD := GetJulianDayBounds(p.Year, p.Month, p.Day)
 			if p.Range == 0 {
@@ -260,17 +295,15 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			timeArgs = append(timeArgs, p.Day)
 			orderSQL = "t.year DESC"
 		}
-
 		whereSQL := "r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ? AND " + strings.Join(timeClauses, " AND ")
-
 		sqlQuery := fmt.Sprintf(`
-			SELECT 
-				t.entity_id, t.prop_code, 
-				p.latitude, p.longitude, 
+			SELECT
+				t.entity_id, t.prop_code,
+				p.latitude, p.longitude,
 				t.day, t.month, t.year, t.julian_day,
 				COALESCE(e.title, 'T' || t.entity_id) as label,
 				COALESCE(e.description, '') as description,
-				COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = t.entity_id ORDER BY a.id LIMIT 1), 0)
+				COALESCE(%s, 0)
 			FROM %s.entity_places_rtree r
 			JOIN %s.entity_places p ON r.id = p.id
 			JOIN %s.entity_times t ON p.entity_id = t.entity_id
@@ -278,16 +311,14 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			WHERE %s
 			ORDER BY %s
 			LIMIT ?
-		`, artSchema, rtreeSchema, placeSchema, timeSchema, entSchema, whereSQL, orderSQL)
-
+		`, articleExpr("t.entity_id"), rtreeSchema, placeSchema, timeSchema, entSchema, whereSQL, orderSQL)
 		finalArgs := []any{minLat, maxLat, minLon, maxLon}
 		finalArgs = append(finalArgs, timeArgs...)
 		if p.Year != 0 && p.Range == 0 {
 			finalArgs = append(finalArgs, targetJD)
 		}
 		finalArgs = append(finalArgs, p.Limit*8)
-
-		err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
+		err = sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 			Args: finalArgs,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
 				entID := int(stmt.ColumnInt64(0))
@@ -307,7 +338,6 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 					timeDiff = int64(math.Abs(float64(jd - targetJD)))
 				}
 				info := GetEntityInfo(conn, entID, p.Lat, p.Lon)
-
 				candidates = append(candidates, EventResult{
 					ID:          entID,
 					ArticleID:   int(stmt.ColumnInt64(10)),
@@ -332,9 +362,9 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			},
 		})
 		if err != nil {
+			candidates = nil
 			return []EventResult{}, err
 		}
-
 		if p.Year != 0 {
 			if p.Range < 0 {
 				sort.Slice(candidates, func(i, j int) bool {
@@ -358,38 +388,33 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			})
 		}
 	}
-
 	if len(candidates) > p.Limit {
 		candidates = candidates[:p.Limit]
 	}
 	return candidates, nil
 }
 
-func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, searchParams ...SearchParams) ([]SearchResult, error) {
+func searchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, p SearchParams) ([]SearchResult, time.Duration, error) {
+	start := time.Now()
 	sanitized := corpus.SanitizeQuery(searchQuery)
 	if sanitized == "" {
-		return nil, nil
+		return nil, time.Since(start), nil
 	}
-
 	ftsSchema := vfs.TableSchema(conn, "entity_label_search")
 	if !vfs.HasSchemaTable(conn, ftsSchema, "entity_label_search") {
-		return nil, nil
+		return nil, time.Since(start), nil
 	}
-
 	entSchema := vfs.TableSchema(conn, "entities")
 	artSchema := vfs.TableSchema(conn, "articles")
-
-	var p SearchParams
-	if len(searchParams) > 0 {
-		p = searchParams[0]
+	articleExpr := "0"
+	if vfs.HasSchemaTable(conn, artSchema, "articles") {
+		articleExpr = fmt.Sprintf("(SELECT a.id FROM %s.articles a WHERE a.entity_id = m.entity_id ORDER BY a.id LIMIT 1)", artSchema)
 	}
-
 	hasSpace := p.HasSpace || (p.Lat != 0 || p.Lon != 0)
 	hasTime := p.HasTime || (p.Year != 0 || p.Month != 0 || p.Day != 0)
 	if p.RadiusKm <= 0 {
 		p.RadiusKm = 100.0
 	}
-
 	fetchLimit := limit * 6
 	if fetchLimit < 60 {
 		fetchLimit = 60
@@ -397,11 +422,10 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 	if hasSpace || hasTime {
 		fetchLimit = MaxSearchCandidates
 	}
-
 	sqlQuery := fmt.Sprintf(`
 		WITH matched AS (
-			SELECT 
-				rowid AS entity_id, 
+			SELECT
+				rowid AS entity_id,
 				bm25(entity_label_search) AS power,
 				snippet(entity_label_search, 0, '<mark>', '</mark>', '...', 16) AS snip
 			FROM %s.entity_label_search
@@ -411,30 +435,26 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 			m.entity_id,
 			COALESCE(e.title, 'Q' || m.entity_id) AS title,
 			COALESCE(e.description, '') AS description,
-			COALESCE((SELECT a.id FROM %s.articles a WHERE a.entity_id = m.entity_id ORDER BY a.id LIMIT 1), 0),
+			COALESCE(%s, 0),
 			m.snip,
 			m.power
 		FROM matched m
 		LEFT JOIN %s.entities e ON m.entity_id = e.id
 		ORDER BY m.power ASC
 		LIMIT ?
-	`, ftsSchema, artSchema, entSchema)
-
+	`, ftsSchema, articleExpr, entSchema)
 	var results []SearchResult
 	seenEntity := make(map[int]bool)
-
 	err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
 		Args: []any{sanitized, fetchLimit},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			if len(results) >= limit {
 				return ErrDone
 			}
-
 			entID := int(stmt.ColumnInt64(0))
 			if seenEntity[entID] {
 				return nil
 			}
-
 			info := GetEntityInfo(conn, entID, p.Lat, p.Lon)
 			matchCode := 0
 			if hasSpace {
@@ -450,7 +470,6 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 				}
 				matchCode = code
 			}
-
 			seenEntity[entID] = true
 			title := stmt.ColumnText(1)
 			desc := stmt.ColumnText(2)
@@ -461,7 +480,6 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 			if snip == "" {
 				snip = title
 			}
-
 			res := SearchResult{
 				EntityID:  entID,
 				ArticleID: int(stmt.ColumnInt64(3)),
@@ -481,32 +499,53 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 				Type:      "T",
 			}
 			results = append(results, res)
-
 			if len(results) >= limit {
 				return ErrDone
 			}
 			return nil
 		},
 	})
-
 	if err != nil && !errors.Is(err, ErrDone) {
+		return nil, time.Since(start), err
+	}
+	return results, time.Since(start), nil
+}
+
+func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, searchParams ...SearchParams) ([]SearchResult, error) {
+	var p SearchParams
+	if len(searchParams) > 0 {
+		p = searchParams[0]
+	}
+	logParams := p
+	if logParams.Limit <= 0 {
+		logParams.Limit = limit
+	}
+	results, dur, err := searchEntityLabels(conn, searchQuery, limit, p)
+	if err != nil {
+		slog.Error("search", "type", "entity", "error", err)
 		return nil, err
 	}
+	slog.Debug("search", "type", "entity", "target", targetAttrs(searchQuery, logParams), "results", len(results), "duration", dur.Round(time.Microsecond).String())
 	return results, nil
 }
 
 func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType string, p SearchParams) []SearchResult {
 	hasSpace := p.HasSpace || (p.Lat != 0 || p.Lon != 0)
 	hasTime := p.HasTime || (p.Year != 0 || p.Month != 0 || p.Day != 0)
-
 	var results []SearchResult
-	seenEntity := make(map[int]bool)
-
+	seen := make(map[string]bool)
 	for _, m := range matches {
-		if seenEntity[m.EntityID] {
+		var key string
+		if m.EntityID != 0 {
+			key = fmt.Sprintf("e:%d", m.EntityID)
+		} else if m.ArticleID != 0 {
+			key = fmt.Sprintf("a:%d", m.ArticleID)
+		} else {
+			key = fmt.Sprintf("s:%d", m.SectionID)
+		}
+		if seen[key] {
 			continue
 		}
-
 		info := GetEntityInfo(conn, m.EntityID, p.Lat, p.Lon)
 		matchCode := 0
 		if hasSpace {
@@ -522,8 +561,7 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 			}
 			matchCode = code
 		}
-
-		seenEntity[m.EntityID] = true
+		seen[key] = true
 		results = append(results, SearchResult{
 			EntityID:  m.EntityID,
 			ArticleID: m.ArticleID,
@@ -542,7 +580,6 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 			Media:     info.Media,
 			Type:      matchType,
 		})
-
 		if p.Limit > 0 && len(results) >= p.Limit {
 			break
 		}
@@ -551,15 +588,18 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 }
 
 func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int, searchParams ...SearchParams) ([]SearchResult, error) {
+	start := time.Now()
 	if limit <= 0 {
 		limit = 10
 	}
-
 	var p SearchParams
 	if len(searchParams) > 0 {
 		p = searchParams[0]
 	}
-
+	logParams := p
+	if logParams.Limit <= 0 {
+		logParams.Limit = limit
+	}
 	candidateLimit := limit * 6
 	if candidateLimit < 60 {
 		candidateLimit = 60
@@ -567,49 +607,57 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 	if p.HasSpace || p.HasTime || (p.Lat != 0 || p.Lon != 0) || (p.Year != 0 || p.Month != 0 || p.Day != 0) {
 		candidateLimit = MaxSearchCandidates
 	}
-
 	var lastErr error
-	entResults, err := SearchEntityLabels(conn, query, limit, p)
+	entResults, entDur, err := searchEntityLabels(conn, query, limit, p)
 	if err != nil {
 		lastErr = err
 	}
-
+	lexStart := time.Now()
 	var lexResults []SearchResult
-	rawLex, err := corpus.SearchLexical(conn, query, candidateLimit)
+	rawLex, _, err := corpus.SearchLexicalWithStats(conn, query, candidateLimit)
 	if err != nil {
 		lastErr = err
 	} else {
 		lexResults = EnrichMatches(conn, rawLex, "L", p)
 	}
+	lexDur := time.Since(lexStart)
 
+	semStart := time.Now()
 	var semResults []SearchResult
+	vecStats := corpus.VectorSearchStats{Mode: "disabled"}
 	if eng != nil {
-		rawSem, err := corpus.SearchVectors(conn, eng, query, candidateLimit)
+		rawSem, stats, err := corpus.SearchVectorsWithStats(conn, eng, query, candidateLimit)
+		vecStats = stats
 		if err != nil {
 			lastErr = err
 		} else {
 			semResults = EnrichMatches(conn, rawSem, "S", p)
 		}
 	}
+	semDur := time.Since(semStart)
 
+	mergeStart := time.Now()
 	type candidate struct {
 		item     SearchResult
 		rrfScore float64
 	}
-
-	candMap := make(map[int]*candidate)
+	candMap := make(map[string]*candidate)
+	candKey := func(res SearchResult) string {
+		if res.EntityID != 0 {
+			return fmt.Sprintf("e:%d", res.EntityID)
+		}
+		if res.ArticleID != 0 {
+			return fmt.Sprintf("a:%d", res.ArticleID)
+		}
+		return fmt.Sprintf("x:%s:%s", res.Title, res.Text)
+	}
 	const kRRF = 60.0
-
 	mergeList := func(results []SearchResult) {
 		for rank, res := range results {
-			if res.EntityID == 0 {
-				continue
-			}
+			key := candKey(res)
 			scoreBonus := 1.0 / (kRRF + float64(rank+1))
-
-			if existing, ok := candMap[res.EntityID]; ok {
+			if existing, ok := candMap[key]; ok {
 				existing.rrfScore += scoreBonus
-
 				if strings.Contains(res.Snippet, "<mark>") || (len(res.Snippet) > len(existing.item.Snippet) && !strings.Contains(existing.item.Snippet, "<mark>")) {
 					existing.item.Snippet = res.Snippet
 				}
@@ -636,36 +684,34 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 				if existing.item.ArticleID == 0 && res.ArticleID != 0 {
 					existing.item.ArticleID = res.ArticleID
 				}
+				if existing.item.EntityID == 0 && res.EntityID != 0 {
+					existing.item.EntityID = res.EntityID
+				}
 				if len(existing.item.Media) == 0 && len(res.Media) > 0 {
 					existing.item.Media = res.Media
 				}
 				existing.item.Type = "H"
 			} else {
-				candMap[res.EntityID] = &candidate{
+				candMap[key] = &candidate{
 					item:     res,
 					rrfScore: scoreBonus,
 				}
 			}
 		}
 	}
-
 	mergeList(entResults)
 	mergeList(lexResults)
 	mergeList(semResults)
-
 	merged := make([]*candidate, 0, len(candMap))
 	for _, c := range candMap {
 		merged = append(merged, c)
 	}
-
 	sort.Slice(merged, func(i, j int) bool {
 		return merged[i].rrfScore > merged[j].rrfScore
 	})
-
 	if len(merged) > limit {
 		merged = merged[:limit]
 	}
-
 	maxPossibleRRF := 0.0
 	numActiveLists := 0
 	if len(entResults) > 0 {
@@ -680,7 +726,6 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 	if numActiveLists > 0 {
 		maxPossibleRRF = float64(numActiveLists) / (kRRF + 1.0)
 	}
-
 	results := make([]SearchResult, len(merged))
 	for i, c := range merged {
 		if maxPossibleRRF > 0 {
@@ -688,9 +733,25 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 		}
 		results[i] = c.item
 	}
+	mergeDur := time.Since(mergeStart)
+	totalDur := time.Since(start)
 
 	if len(results) == 0 && lastErr != nil {
+		slog.Error("search", "type", "hybrid", "error", lastErr)
 		return []SearchResult{}, lastErr
 	}
+	slog.Debug("search", "type", "hybrid",
+		"target", targetAttrs(query, logParams),
+		"entity", map[string]any{"results": len(entResults), "duration": entDur.Round(time.Microsecond).String()},
+		"lexical", map[string]any{"results": len(lexResults), "duration": lexDur.Round(time.Microsecond).String()},
+		"semantic", map[string]any{
+			"mode":              vecStats.Mode,
+			"results":           len(semResults),
+			"embeddingDuration": vecStats.EmbedDuration.Round(time.Microsecond).String(),
+			"scanDuration":      vecStats.ScanDuration.Round(time.Microsecond).String(),
+			"duration":          semDur.Round(time.Microsecond).String()},
+		"merge", map[string]any{"results": len(results), "duration": mergeDur.Round(time.Microsecond).String()},
+		"results", len(results), "duration", totalDur.Round(time.Microsecond).String())
+
 	return results, nil
 }

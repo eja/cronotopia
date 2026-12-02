@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,7 +46,7 @@ func TableSchema(conn *sqlite.Conn, table string) string {
 		return cached
 	}
 
-	candidates := []string{"corpus_db", "map_db", "elevation_db", "media_db", "main"}
+	candidates := []string{"corpus", "map", "elevation", "media", "main"}
 	var firstFound string
 
 	for _, s := range candidates {
@@ -290,13 +290,13 @@ func detectSchema(uri string) (string, error) {
 
 	switch {
 	case tables["elevations"]:
-		return "elevation_db", nil
+		return "elevation", nil
 	case tables["tiles_shallow"] || tables["tiles_data"] || tables["tiles"]:
-		return "map_db", nil
+		return "map", nil
 	case tables["media"]:
-		return "media_db", nil
+		return "media", nil
 	case tables["sections"] || tables["entity_places"] || tables["entity_times"] || tables["entity_label_search"] || tables["tensors"] || tables["vectors"]:
-		return "corpus_db", nil
+		return "corpus", nil
 	default:
 		return "", fmt.Errorf("unable to autodetect database schema type")
 	}
@@ -388,7 +388,7 @@ func OpenDatabase(dbs []string, readOnly bool) (*DBHandler, error) {
 			}
 			seenSchemas[target.Schema] = target.Path
 			handler.attached = append(handler.attached, target)
-			log.Printf("DB attached: %s (%s, zstd=%v)", target.Schema, target.Path, target.IsZst)
+			slog.Debug("DB attached", "schema", target.Schema, "path", target.Path, "zst", target.IsZst)
 		}
 	}
 
@@ -492,6 +492,6 @@ func OpenDatabase(dbs []string, readOnly bool) (*DBHandler, error) {
 	}
 	handler.Pool = pool
 
-	log.Printf("DB opened: %s (readonly=%v, zstd=%v, attached=%d)", dbPath, isReadOnly, isZst, len(handler.attached))
+	slog.Debug("DB opened", "path", dbPath, "readonly", isReadOnly, "zst", isZst, "count", len(handler.attached))
 	return handler, nil
 }

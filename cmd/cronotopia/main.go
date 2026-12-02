@@ -6,8 +6,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -24,7 +24,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.12.1"
+	Version = "8.12.2"
 )
 
 var (
@@ -63,7 +63,7 @@ func main() {
 	flag.IntVar(&options.threads, "threads", 0, "Number of CPU threads to use (0 = auto)")
 	flag.StringVar(&options.webHost, "web-host", "127.0.0.1", "Web API server host")
 	flag.IntVar(&options.webPort, "web-port", 35248, "Web API server port")
-	flag.BoolVar(&options.log, "log", false, "Enable logging")
+	flag.IntVar(&options.logLevel, "log-level", 3, "Detail level: 1=Error, 2=Warn, 3=Info, 4=Debug")
 	flag.StringVar(&options.logFile, "log-file", "", "Log file output path")
 
 	flag.Usage = func() {
@@ -74,15 +74,8 @@ func main() {
 	}
 	flag.Parse()
 
-	if options.logFile != "" {
-		f, err := os.OpenFile(options.logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error opening log file %q: %v\n", options.logFile, err)
-			os.Exit(1)
-		}
-		log.SetOutput(f)
-	} else if !options.log {
-		log.SetOutput(io.Discard)
+	if err := initLogger(options.logLevel, options.logFile); err != nil {
+		log.Fatal(err)
 	}
 
 	if len(options.dbPath) == 0 {
@@ -150,7 +143,7 @@ func main() {
 		if err := corpus.ImportGGUF(handler.Pool, options.ggufImport); err != nil {
 			log.Fatalf("Model import error: %v", err)
 		}
-		log.Println("Model imported into database.")
+		slog.Info("Model imported into database")
 		return
 	}
 
@@ -158,7 +151,7 @@ func main() {
 		if err := corpus.ImportCorpus(handler.Pool, options.corpusImport); err != nil {
 			log.Fatalf("Corpus import error: %v", err)
 		}
-		log.Println("Corpus import completed successfully.")
+		slog.Info("Corpus import completed successfully")
 		return
 	}
 
@@ -166,7 +159,7 @@ func main() {
 		if err := corpus.ImportWikipedia(handler.Pool, options.wikipediaImport); err != nil {
 			log.Fatalf("Wikipedia import error: %v", err)
 		}
-		log.Println("Wikipedia import completed successfully.")
+		slog.Info("Wikipedia import completed successfully")
 		return
 	}
 
@@ -174,7 +167,7 @@ func main() {
 		if err := corpus.ImportWikilite(handler.Pool, options.wikiliteImport); err != nil {
 			log.Fatalf("Wikilite import error: %v", err)
 		}
-		log.Println("Wikilite import completed successfully.")
+		slog.Info("Wikilite import completed successfully")
 		return
 	}
 
@@ -185,7 +178,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("PMTiles import error: %v", err)
 		}
-		log.Println("PMTiles import completed successfully.")
+		slog.Info("PMTiles import completed successfully")
 		return
 	}
 
@@ -196,7 +189,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("ETOPO import error: %v", err)
 		}
-		log.Println("ETOPO import completed successfully.")
+		slog.Info("ETOPO import completed successfully")
 		return
 	}
 
@@ -207,7 +200,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("Wikidata import error: %v", err)
 		}
-		log.Println("Wikidata import completed successfully.")
+		slog.Info("Wikidata import completed successfully")
 		return
 	}
 
@@ -218,7 +211,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("Media import error: %v", err)
 		}
-		log.Println("Media import completed successfully.")
+		slog.Info("Media import completed successfully")
 		return
 	}
 
@@ -248,7 +241,7 @@ func main() {
 		return aiEngine.Init(conn)
 	})
 	if initErr != nil {
-		log.Printf("AI initialization warning: %v", initErr)
+		slog.Warn("AI initialization warning", "error", initErr)
 		aiEngine = nil
 	}
 
@@ -259,7 +252,7 @@ func main() {
 		if err := aiEngine.ProcessEmbeddings(handler.Pool); err != nil {
 			log.Fatalf("Embeddings processing error: %v", err)
 		}
-		log.Println("AI sync completed successfully.")
+		slog.Info("AI sync completed successfully")
 		return
 	}
 
@@ -270,7 +263,7 @@ func main() {
 		if err := aiEngine.SyncANN(handler.Pool); err != nil {
 			log.Fatalf("ANN sync error: %v", err)
 		}
-		log.Println("ANN sync completed successfully.")
+		slog.Info("ANN sync completed successfully")
 		return
 	}
 

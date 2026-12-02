@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -216,12 +216,12 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 		return nil
 	}
 
-	log.Println("Pruning invalid coordinates and unlabelled entities...")
+	slog.Debug("Pruning invalid coordinates and unlabelled entities")
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places WHERE latitude < -90.0 OR latitude > 90.0 OR longitude < -180.0 OR longitude > 180.0", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places WHERE entity_id NOT IN (SELECT id FROM entities WHERE title IS NOT NULL AND title != '')", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_times WHERE entity_id NOT IN (SELECT id FROM entities WHERE title IS NOT NULL AND title != '')", nil)
 
-	log.Println("Populating R*Tree spatial index...")
+	slog.Debug("Populating R*Tree spatial index")
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places_rtree", nil)
 	err := sqlitex.Execute(conn, `
 		INSERT INTO entity_places_rtree (id, min_lat, max_lat, min_lon, max_lon)
@@ -232,7 +232,7 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 		return fmt.Errorf("failed to populate rtree: %w", err)
 	}
 
-	log.Println("Building entity title full-text search index (FTS5)...")
+	slog.Debug("Building entity title full text search index (FTS5)")
 	err = sqlitex.Execute(conn, "INSERT INTO entity_label_search(entity_label_search) VALUES('rebuild')", nil)
 	if err != nil {
 		return fmt.Errorf("failed to rebuild entity_label_search: %w", err)
@@ -242,7 +242,7 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 }
 
 func ImportWikidata(conn *sqlite.Conn, src string, workers int) error {
-	log.Println("Starting Wikidata import...")
+	slog.Debug("Starting Wikidata import")
 
 	if err := InitSchema(conn); err != nil {
 		return fmt.Errorf("schema init error: %w", err)
@@ -271,11 +271,11 @@ func ImportWikidata(conn *sqlite.Conn, src string, workers int) error {
 	close(dataChan)
 	wg.Wait()
 
-	log.Println("Running post-processing...")
+	slog.Debug("Running post-processing")
 	if err := PostProcessWikidata(conn); err != nil {
-		log.Printf("Post process warning: %v", err)
+		slog.Error("Post process failed", "error", err)
 	}
-	log.Println("Wikidata import finished.")
+	slog.Debug("Wikidata import finished")
 	return nil
 }
 
@@ -442,18 +442,18 @@ func parseWikidataStream(r io.Reader, out chan<- ExtractedData, totalSize int64,
 				count++
 				if count%10000 == 0 {
 					elapsed := time.Since(start)
-					pct := 0.0
+					pct := 0
 					if totalSize > 0 && *bytesRead > 0 {
-						pct = float64(*bytesRead) / float64(totalSize) * 100
+						pct = int(float64(*bytesRead) / float64(totalSize) * 100)
 					}
-					log.Printf("Progress: %.2f%% | %d entities | %.0f items/sec", pct, count, float64(count)/elapsed.Seconds())
+					slog.Debug("Progress", "pct", pct, "count", count, "duration", elapsed.Round(time.Millisecond).String())
 				}
 			}
 		}
 
 		if err != nil {
 			if err != io.EOF {
-				log.Printf("Wikidata stream reader error: %v", err)
+				slog.Error("Wikidata stream reader error", "error", err)
 			}
 			break
 		}

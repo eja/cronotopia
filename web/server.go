@@ -5,7 +5,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -611,7 +611,7 @@ func (s *Server) Start(host string, port int) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("Server listening on %s", addr)
+	slog.Info("Web server started", "address", addr)
 	srv := &http.Server{Handler: s.Routes()}
 	return srv.Serve(listener)
 }

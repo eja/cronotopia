@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -305,8 +305,7 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 		return err
 	}
 
-	log.Printf("PMTiles parsed: MinZoom=%d, MaxZoom=%d, Clustered=%v",
-		header.minZoom, header.maxZoom, header.clustered)
+	slog.Debug("PMTiles parsed", "minZoom", header.minZoom, "maxZoom", header.maxZoom, "clustered", header.clustered)
 
 	if err := InitMapSchema(conn); err != nil {
 		return err
@@ -412,7 +411,7 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 	if effMaxZoom >= int(header.maxZoom) && header.numAddressedTiles > 0 {
 		totalTargetCoords = int64(header.numAddressedTiles)
 	} else {
-		log.Println("Pre-calculating total coordinates...")
+		slog.Debug("PMTiles pre-calculating total coordinates")
 		if c, err := countCoordinatesInDirs(reader, header, maxTileID); err == nil {
 			totalTargetCoords = c
 		}
@@ -504,11 +503,10 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 					}
 					coordsInBatch = 0
 					if totalTargetCoords > 0 {
-						pct := float64(totalCoords) / float64(totalTargetCoords) * 100.0
-						log.Printf("Imported %d/%d coordinates (%.1f%%) — %d unique blobs...",
-							totalCoords, totalTargetCoords, pct, uniqueBlobs)
+						pct := int(float64(totalCoords) / float64(totalTargetCoords) * 100.0)
+						slog.Debug("PMTiles imported", "current", totalCoords, "total", totalTargetCoords, "pct", pct, "blobs", uniqueBlobs)
 					} else {
-						log.Printf("Imported %d coordinates (%d unique blobs)...", totalCoords, uniqueBlobs)
+						slog.Debug("PMTiles imported", "current", totalCoords, "blobs", uniqueBlobs)
 					}
 				}
 			}
@@ -531,7 +529,6 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 		return fmt.Errorf("final commit error: %w", commitErr)
 	}
 
-	log.Printf("Import complete! Inserted %d coordinates and %d unique blobs in %s",
-		totalCoords, uniqueBlobs, time.Since(startTime).Round(time.Second))
+	slog.Debug("PMTiles import complete", "total", totalCoords, "blobs", uniqueBlobs, "duration", time.Since(startTime).Round(time.Second).String())
 	return nil
 }
