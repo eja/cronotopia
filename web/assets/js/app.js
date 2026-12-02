@@ -49,7 +49,7 @@ async function openArticle(entityId, articleId) {
     setModalVisible(true);
 
     try {
-        const url = `/api?${entityId ? 'entity_id=' + encodeURIComponent(entityId) : 'article_id=' + encodeURIComponent(articleId)}`;
+        const url = `/api/article?${entityId ? 'entity_id=' + encodeURIComponent(entityId) : 'article_id=' + encodeURIComponent(articleId)}`;
         const resp = await fetch(url);
         if (!resp.ok) throw new Error('Not found');
         const art = await resp.json();
@@ -120,7 +120,7 @@ async function executeSearch() {
 
     try {
         const t0 = performance.now();
-        const resp = await fetch('/api?' + params.toString());
+        const resp = await fetch('/api/search?' + params.toString());
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
         const elapsed = ((performance.now() - t0) / 1000).toFixed(2);

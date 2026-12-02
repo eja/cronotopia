@@ -421,19 +421,20 @@ func OpenDatabase(dbs []string, readOnly bool) (*DBHandler, error) {
 			openPath = fmt.Sprintf("file:fd.db?vfs=%s&mode=ro&immutable=1", vfsName)
 		} else {
 			f.Close()
+			if absPath, absErr := filepath.Abs(dbPath); absErr == nil {
+				dbPath = absPath
+			}
 			cleanPath := filepath.ToSlash(dbPath)
-			if len(handler.attached) > 0 {
-				openPath = fmt.Sprintf("file:%s?vfs=%s&mode=ro&immutable=1", cleanPath, vfsName)
-			} else {
-				if !strings.HasPrefix(cleanPath, "file:") {
-					openPath = fmt.Sprintf("file:%s?immutable=1", cleanPath)
-				} else if !strings.Contains(cleanPath, "immutable=") {
-					if strings.Contains(cleanPath, "?") {
-						openPath = cleanPath + "&immutable=1"
-					} else {
-						openPath = cleanPath + "?immutable=1"
-					}
+			if !strings.HasPrefix(cleanPath, "file:") {
+				openPath = fmt.Sprintf("file:%s?mode=ro&immutable=1", cleanPath)
+			} else if !strings.Contains(cleanPath, "immutable=") {
+				sep := "?"
+				if strings.Contains(cleanPath, "?") {
+					sep = "&"
 				}
+				openPath = cleanPath + sep + "mode=ro&immutable=1"
+			} else {
+				openPath = cleanPath
 			}
 		}
 	} else {
@@ -492,6 +493,6 @@ func OpenDatabase(dbs []string, readOnly bool) (*DBHandler, error) {
 	}
 	handler.Pool = pool
 
-	slog.Debug("DB opened", "path", dbPath, "readonly", isReadOnly, "zst", isZst, "count", len(handler.attached))
+	slog.Debug("DB opened", "path", dbPath, "writable", !isReadOnly, "zst", isZst, "count", len(handler.attached))
 	return handler, nil
 }

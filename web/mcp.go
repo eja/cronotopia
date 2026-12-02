@@ -356,6 +356,12 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 			limit = int(l)
 		}
 
+		if mode == "" {
+			if modes := s.getAvailableModes(s.getCapabilities(conn)); len(modes) > 0 {
+				mode = modes[0]
+			}
+		}
+
 		if mode == "media" {
 			medSchema := vfs.TableSchema(conn, "media")
 			items, err := media.Search(conn, medSchema, q, limit)
@@ -367,10 +373,6 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 			}
 			data, _ := json.MarshalIndent(items, "", "  ")
 			return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
-		}
-
-		if mode == "" {
-			mode = "hybrid"
 		}
 
 		var results []acta.SearchResult

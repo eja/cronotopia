@@ -72,7 +72,7 @@ func Get(conn *sqlite.Conn, schema string, id int, offset, length int64) ([]byte
 	var mode string
 	var found bool
 
-	err := sqlitex.Execute(conn, fmt.Sprintf("SELECT LENGTH(content), COALESCE(mode, '') FROM %s WHERE id = ? LIMIT 1", tbl), &sqlitex.ExecOptions{
+	err := sqlitex.Execute(conn, fmt.Sprintf("SELECT LENGTH(CAST(content AS BLOB)), COALESCE(mode, '') FROM %s WHERE id = ? LIMIT 1", tbl), &sqlitex.ExecOptions{
 		Args: []any{id},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			totalLen = stmt.ColumnInt64(0)
@@ -99,7 +99,7 @@ func Get(conn *sqlite.Conn, schema string, id int, offset, length int64) ([]byte
 	}
 
 	var data []byte
-	err = sqlitex.Execute(conn, fmt.Sprintf("SELECT SUBSTR(content, ?, ?) FROM %s WHERE id = ? LIMIT 1", tbl), &sqlitex.ExecOptions{
+	err = sqlitex.Execute(conn, fmt.Sprintf("SELECT SUBSTR(CAST(content AS BLOB), ?, ?) FROM %s WHERE id = ? LIMIT 1", tbl), &sqlitex.ExecOptions{
 		Args: []any{offset + 1, length, id},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			data = make([]byte, stmt.ColumnLen(0))
@@ -118,7 +118,7 @@ func GetByEntity(conn *sqlite.Conn, schema string, entityID int) ([]Item, error)
 	tbl := tableQualifier(schema)
 	var items []Item
 	err := sqlitex.Execute(conn, fmt.Sprintf(`
-		SELECT id, COALESCE(author, ''), COALESCE(title, ''), COALESCE(language, ''), LENGTH(content), COALESCE(mode, '')
+		SELECT id, COALESCE(author, ''), COALESCE(title, ''), COALESCE(language, ''), LENGTH(CAST(content AS BLOB)), COALESCE(mode, '')
 		FROM %s
 		WHERE entity_id = ? OR entity_author_id = ?
 		ORDER BY id ASC
@@ -235,6 +235,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 }
 
 func Search(conn *sqlite.Conn, schema string, query string, limit int) ([]Item, error) {
+	start := time.Now()
 	if limit <= 0 {
 		limit = 20
 	}
@@ -242,7 +243,7 @@ func Search(conn *sqlite.Conn, schema string, query string, limit int) ([]Item, 
 	q := "%" + query + "%"
 	var items []Item
 	err := sqlitex.Execute(conn, fmt.Sprintf(`
-		SELECT id, COALESCE(author, ''), COALESCE(title, ''), COALESCE(language, ''), LENGTH(content), COALESCE(mode, '')
+		SELECT id, COALESCE(author, ''), COALESCE(title, ''), COALESCE(language, ''), LENGTH(CAST(content AS BLOB)), COALESCE(mode, '')
 		FROM %s
 		WHERE title LIKE ? OR author LIKE ?
 		ORDER BY id ASC
@@ -261,5 +262,20 @@ func Search(conn *sqlite.Conn, schema string, query string, limit int) ([]Item, 
 			return nil
 		},
 	})
-	return items, err
+
+	attrs := []any{
+		slog.String("type", "media"),
+		slog.Group("target",
+			slog.String("query", query),
+			slog.Int("limit", limit),
+		),
+		slog.Int("results", len(items)),
+		slog.String("duration", time.Since(start).Round(time.Microsecond).String()),
+	}
+	if err != nil {
+		slog.Error("search", append(attrs, slog.String("error", err.Error()))...)
+		return nil, err
+	}
+	slog.Debug("search", attrs...)
+	return items, nil
 }

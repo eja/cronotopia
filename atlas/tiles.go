@@ -123,8 +123,13 @@ func GetMapConfig(conn *sqlite.Conn) Config {
 	if centerStr := vfs.GetSetting(conn, "map_center"); centerStr != "" {
 		parts := strings.Split(centerStr, ",")
 		if len(parts) >= 2 {
-			cfg.CenterLng, _ = strconv.ParseFloat(parts[0], 64)
-			cfg.CenterLat, _ = strconv.ParseFloat(parts[1], 64)
+			cfg.CenterLng, _ = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+			cfg.CenterLat, _ = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		}
+		if len(parts) >= 3 {
+			if z, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64); err == nil && z > 0 {
+				cfg.Zoom = z
+			}
 		}
 	}
 	return cfg

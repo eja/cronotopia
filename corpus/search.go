@@ -141,9 +141,9 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 	}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
-		slog.Error("corpus search", attrs...)
+		slog.Error("search", attrs...)
 	} else {
-		slog.Debug("corpus search", attrs...)
+		slog.Debug("search", attrs...)
 	}
 	if err != nil {
 		return nil, err
@@ -277,9 +277,9 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 	}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
-		slog.Error("corpus search", attrs...)
+		slog.Error("search", attrs...)
 	} else {
-		slog.Debug("corpus search", attrs...)
+		slog.Debug("search", attrs...)
 	}
 	if err != nil {
 		return nil, err

@@ -27,7 +27,7 @@ func targetAttrs(query string, p SearchParams) map[string]any {
 		if r <= 0 {
 			r = 100.0
 		}
-		m["space"] = map[string]any{"lat": p.Lat, "lon": p.Lon, "radius": r}
+		m["space"] = map[string]any{"latitude": p.Lat, "longitude": p.Lon, "radius": r}
 	}
 	if p.HasTime || p.Year != 0 || p.Month != 0 || p.Day != 0 {
 		m["time"] = map[string]any{"year": p.Year, "month": p.Month, "day": p.Day, "range": p.Range}
@@ -92,21 +92,23 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 	seenEntity := make(map[int]bool)
 	if hasSpace && !hasTime {
 		minLat, maxLat, minLon, maxLon := atlas.BoundingBox(p.Lat, p.Lon, p.RadiusKm)
+		cosLatSq := math.Pow(math.Cos(p.Lat*math.Pi/180.0), 2)
 		sqlQuery := fmt.Sprintf(`
-			SELECT
-				p.entity_id, p.prop_code,
-				p.latitude, p.longitude,
-				COALESCE(e.title, 'T' || p.entity_id) as label,
-				COALESCE(e.description, '') as description,
-				COALESCE(%s, 0)
-			FROM %s.entity_places_rtree r
-			JOIN %s.entity_places p ON r.id = p.id
-			LEFT JOIN %s.entities e ON p.entity_id = e.id
-			WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?
-			LIMIT ?
-		`, articleExpr("p.entity_id"), rtreeSchema, placeSchema, entSchema)
+	SELECT
+		p.entity_id, p.prop_code,
+		p.latitude, p.longitude,
+		COALESCE(e.title, 'T' || p.entity_id) as label,
+		COALESCE(e.description, '') as description,
+		COALESCE(%s, 0)
+	FROM %s.entity_places_rtree r
+	JOIN %s.entity_places p ON r.id = p.id
+	LEFT JOIN %s.entities e ON p.entity_id = e.id
+	WHERE r.max_lat >= ? AND r.min_lat <= ? AND r.max_lon >= ? AND r.min_lon <= ?
+	ORDER BY ((p.latitude - ?) * (p.latitude - ?) + (p.longitude - ?) * (p.longitude - ?) * ?) ASC
+	LIMIT ?
+`, articleExpr("p.entity_id"), rtreeSchema, placeSchema, entSchema)
 		err = sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
-			Args: []any{minLat, maxLat, minLon, maxLon, p.Limit * 8},
+			Args: []any{minLat, maxLat, minLon, maxLon, p.Lat, p.Lat, p.Lon, p.Lon, cosLatSq, p.Limit * 8},
 			ResultFunc: func(stmt *sqlite.Stmt) error {
 				entID := int(stmt.ColumnInt64(0))
 				if seenEntity[entID] {
@@ -532,6 +534,9 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType string, p SearchParams) []SearchResult {
 	hasSpace := p.HasSpace || (p.Lat != 0 || p.Lon != 0)
 	hasTime := p.HasTime || (p.Year != 0 || p.Month != 0 || p.Day != 0)
+	if hasSpace && p.RadiusKm <= 0 {
+		p.RadiusKm = 100.0
+	}
 	var results []SearchResult
 	seen := make(map[string]bool)
 	for _, m := range matches {
@@ -608,7 +613,9 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 		candidateLimit = MaxSearchCandidates
 	}
 	var lastErr error
-	entResults, entDur, err := searchEntityLabels(conn, query, limit, p)
+	enrichParams := p
+	enrichParams.Limit = candidateLimit
+	entResults, entDur, err := searchEntityLabels(conn, query, candidateLimit, enrichParams)
 	if err != nil {
 		lastErr = err
 	}
@@ -618,7 +625,7 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 	if err != nil {
 		lastErr = err
 	} else {
-		lexResults = EnrichMatches(conn, rawLex, "L", p)
+		lexResults = EnrichMatches(conn, rawLex, "L", enrichParams)
 	}
 	lexDur := time.Since(lexStart)
 
@@ -631,7 +638,7 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 		if err != nil {
 			lastErr = err
 		} else {
-			semResults = EnrichMatches(conn, rawSem, "S", p)
+			semResults = EnrichMatches(conn, rawSem, "S", enrichParams)
 		}
 	}
 	semDur := time.Since(semStart)
@@ -745,11 +752,11 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 		"entity", map[string]any{"results": len(entResults), "duration": entDur.Round(time.Microsecond).String()},
 		"lexical", map[string]any{"results": len(lexResults), "duration": lexDur.Round(time.Microsecond).String()},
 		"semantic", map[string]any{
-			"mode":              vecStats.Mode,
+			"duration":          semDur.Round(time.Microsecond).String(),
 			"results":           len(semResults),
+			"mode":              vecStats.Mode,
 			"embeddingDuration": vecStats.EmbedDuration.Round(time.Microsecond).String(),
-			"scanDuration":      vecStats.ScanDuration.Round(time.Microsecond).String(),
-			"duration":          semDur.Round(time.Microsecond).String()},
+			"scanDuration":      vecStats.ScanDuration.Round(time.Microsecond).String()},
 		"merge", map[string]any{"results": len(results), "duration": mergeDur.Round(time.Microsecond).String()},
 		"results", len(results), "duration", totalDur.Round(time.Microsecond).String())
 

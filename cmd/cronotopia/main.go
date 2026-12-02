@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"cronotopia/acta"
@@ -222,6 +223,37 @@ func main() {
 		})
 		return
 	}
+
+	explicitFlags := make(map[string]bool)
+	flag.Visit(func(f *flag.Flag) {
+		explicitFlags[f.Name] = true
+	})
+
+	_ = withConn(func(conn *sqlite.Conn) error {
+		if !explicitFlags["ai-ann-size"] {
+			if v := vfs.GetSetting(conn, "annSize"); v != "" {
+				if n, err := strconv.Atoi(v); err == nil && n > 0 {
+					options.aiAnnSize = n
+				}
+			}
+		}
+		if !explicitFlags["ai-model-prefix-save"] {
+			if v := vfs.GetSetting(conn, "modelPrefixSave"); v != "" {
+				options.aiModelPrefixSave = v
+			}
+		}
+		if !explicitFlags["ai-model-prefix-search"] {
+			if v := vfs.GetSetting(conn, "modelPrefixSearch"); v != "" {
+				options.aiModelPrefixSearch = v
+			}
+		}
+		if !explicitFlags["ai-model"] {
+			if v := vfs.GetSetting(conn, "model"); v != "" {
+				options.aiModel = v
+			}
+		}
+		return nil
+	})
 
 	corpusCfg := corpus.Config{
 		Model:             options.aiModel,

@@ -51,23 +51,28 @@ func NewServer(pool *sqlitex.Pool, engine *corpus.Engine, name, version string) 
 	}
 }
 
+func hasData(conn *sqlite.Conn, table string) bool {
+	schema := vfs.TableSchema(conn, table)
+	if !vfs.HasSchemaTable(conn, schema, table) {
+		return false
+	}
+	var exists bool
+	_ = sqlitex.Execute(conn, fmt.Sprintf("SELECT 1 FROM %s.%s LIMIT 1", schema, table), &sqlitex.ExecOptions{
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			exists = true
+			return nil
+		},
+	})
+	return exists
+}
+
 func (s *Server) getCapabilities(conn *sqlite.Conn) ServerCapabilities {
-	actaSchema := vfs.TableSchema(conn, "entity_times")
-	hasActa := vfs.HasSchemaTable(conn, actaSchema, "entity_times")
-
-	lexSchema := vfs.TableSchema(conn, "section_search")
-	hasLexical := vfs.HasSchemaTable(conn, lexSchema, "section_search")
-
-	hasSemantic := s.engine != nil && s.engine.HasANN(conn)
-
-	mapSchema := vfs.TableSchema(conn, "tiles")
-	hasMap := vfs.HasSchemaTable(conn, mapSchema, "tiles") || vfs.HasSchemaTable(conn, mapSchema, "tiles_shallow")
-
-	eleSchema := vfs.TableSchema(conn, "elevations")
-	hasElevation := vfs.HasSchemaTable(conn, eleSchema, "elevations")
-
-	medSchema := vfs.TableSchema(conn, "media")
-	hasMedia := vfs.HasSchemaTable(conn, medSchema, "media")
+	hasActa := hasData(conn, "entity_times") || hasData(conn, "entity_places") || hasData(conn, "entity_label_search")
+	hasLexical := hasData(conn, "section_search")
+	hasSemantic := s.engine != nil && (s.engine.HasANN(conn) || s.engine.HasVectors(conn))
+	hasMap := hasData(conn, "tiles") || hasData(conn, "tiles_shallow")
+	hasElevation := hasData(conn, "elevations")
+	hasMedia := hasData(conn, "media")
 
 	return ServerCapabilities{
 		Acta:      hasActa,
@@ -81,7 +86,17 @@ func (s *Server) getCapabilities(conn *sqlite.Conn) ServerCapabilities {
 
 func (s *Server) getAvailableModes(caps ServerCapabilities) []string {
 	var modes []string
-	if caps.Lexical && caps.Semantic {
+	knowledgeCount := 0
+	if caps.Acta {
+		knowledgeCount++
+	}
+	if caps.Lexical {
+		knowledgeCount++
+	}
+	if caps.Semantic {
+		knowledgeCount++
+	}
+	if knowledgeCount >= 2 {
 		modes = append(modes, "hybrid")
 	}
 	if caps.Acta {
@@ -329,7 +344,6 @@ func (s *Server) Routes() http.Handler {
 		_ = json.NewEncoder(w).Encode(results)
 	}
 
-	mux.HandleFunc("/api", handleUnifiedSearch)
 	mux.HandleFunc("/api/search", handleUnifiedSearch)
 	mux.HandleFunc("/api/article", handleUnifiedSearch)
 	mux.HandleFunc("/api/settings", s.handleSettings)

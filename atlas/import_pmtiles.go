@@ -529,6 +529,6 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 		return fmt.Errorf("final commit error: %w", commitErr)
 	}
 
-	slog.Debug("PMTiles import complete", "total", totalCoords, "blobs", uniqueBlobs, "duration", time.Since(startTime).Round(time.Second).String())
+	slog.Debug("PMTiles import complete", "maxZoom", maxZoom, "total", totalCoords, "blobs", uniqueBlobs, "duration", time.Since(startTime).Round(time.Second).String())
 	return nil
 }
