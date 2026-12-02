@@ -11,7 +11,8 @@ lint:
 	@gofmt -w .
 
 test:
-	@go test -v ./...
+	@go vet ./...
+	@go test -v ./test/...
 
 cronotopia:
 	@mkdir -p build
