@@ -19,7 +19,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 *   **`corpus`:** Encyclopedic text and semantic search. Manages Wikipedia articles, custom text corpora, structured sections, SQLite FTS5 full-text indices, GGUF model ingestion, native transformer inference (Qwen3), vector embeddings, Approximate Nearest Neighbor (ANN) clustering, and Reciprocal Rank Fusion (RRF) hybrid search.
 *   **`media`:** Primary document archives. Stores and streams paginated books and interactive musical scores (MusicXML) with HTTP byte-range request support.
 *   **`vfs`:** Transparent, zero-extraction, random-access virtual file system for seekable compressed Zstandard (`.zst`) SQLite files.
-*   **`web`:** Standalone web presentation and API layer. Embeds frontend assets (MapLibre GL, alphaTab, fonts), dynamically detects database capabilities, adapts UI layouts accordingly (including mapless mode), provides unified REST endpoints, and exposes the Model Context Protocol (MCP) server.
+*   **`web`:** Standalone web presentation and API layer. Embeds frontend assets (MapLibre GL, alphaTab, fonts), dynamically detects database capabilities, adapts UI layouts accordingly (including mapless mode), provides REST endpoints, and exposes the Model Context Protocol (MCP) server.
 *   **`cmd`:** Minimal command-line interface entrypoint.
 
 ## Key Features
@@ -27,7 +27,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
 *   **100% Offline & Zero-Dependency:** Operates without network access once databases are populated. Self-contained Go binary with embedded web assets.
 *   **Flexible Storage Architecture (Monolithic or Modular):**
     *   **Single-File Operation:** All tables (entities, articles, sections, vectors, GGUF tensors, map tiles, elevation rasters, media) can live in a single `.db` file.
-    *   **Modular Storage (`--db`):** Attach specialized read-only satellite databases (`.db` or `.zst`) at startup using repeatable or comma-separated `--db` flags. The first path serves as the primary database, while subsequent database roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`) are **automatically detected** from their table signatures.
+    *   **Modular Storage (`--db`):** Attach specialized read-only satellite databases (`.db` or `.zst`) at startup using repeatable or comma-separated `--db` flags. The first path serves as the primary database, while subsequent database schemas (`map`, `elevation`, `media`, `corpus`) are **automatically detected** from their table signatures.
     *   **Transparent Zstandard (`.zst`) Compression:** Zero-extraction, random-access querying directly from seekable compressed (`.zst`) files for the primary database or any attached database.
 *   **Media Delivery & Visualization:**
     *   **Books & Texts:** Integrated paginated reader supporting chunked retrieval of long texts.
@@ -47,7 +47,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
     *   Low-RAM layer-by-layer reading directly from SQLite BLOBs or full memory caching.
     *   Approximate Nearest Neighbor (ANN) index clustering with Matryoshka Representation Learning (MRL) dimension reduction.
     *   Lightweight incremental ANN synchronization (`--ai-ann-sync`) to index new passages without writing heavy full-dimensional vectors.
-    *   Hybrid retrieval combining BM25 full-text scoring, vector cosine distance, and spatio-temporal filters via Reciprocal Rank Fusion (RRF).
+    *   Hybrid retrieval combining entity labels, BM25 full-text scoring, vector cosine distance, and spatio-temporal filters via Reciprocal Rank Fusion (RRF).
     *   Optional external HTTP embedding API integration.
 *   **Spatio-Temporal Indexing:** SQLite R\*Trees for geographic bounding-box queries, Haversine distance ranking, and Julian day calendar conversions supporting astronomical years (exact, before, after).
 *   **Vector Tile Server & 3D Web Map:**
@@ -192,7 +192,7 @@ Inspect the database and all attached modular schemas using the embedded SQLite 
 ```
 
 #### Modular Attached Databases (`--db`)
-You can keep databases separated and attach multiple modular datasets simultaneously using repeatable `--db` flags. The first path is primary; all additional databases have their roles automatically detected from their contents:
+You can keep databases separated and attach multiple modular datasets simultaneously using repeatable `--db` flags. The first path is primary; all additional databases have their schemas automatically detected from their contents:
 
 ```bash
 ./build/cronotopia \
@@ -217,7 +217,7 @@ The web UI will be available at `http://localhost:35248`.
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--db` | `cronotopia.db` | SQLite database path (repeatable or comma-separated, `.db` or `.zst`). First path is primary; subsequent databases are attached as modular roles (`map_db`, `elevation_db`, `media_db`, `corpus_db`). |
+| `--db` | `cronotopia.db` | SQLite database path (repeatable or comma-separated, `.db` or `.zst`). First path is primary; subsequent databases are attached as modular schemas (`map`, `elevation`, `media`, `corpus`). |
 | `--db-shell` | `false` | Start interactive SQLite shell. |
 | `--compress` | `false` | Compress primary database (`--db`) to seekable Zstandard (`.zst`). |
 | `--decompress` | `false` | Decompress primary database (`--db`) from seekable Zstandard (`.zst`). |
@@ -244,7 +244,7 @@ The web UI will be available at `http://localhost:35248`.
 | `--ai-model` | `Qwen3-Embedding-0.6B-Q8_0` | Model identifier string. |
 | `--ai-model-prefix-search`| `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ` | Prefix for query embeddings. |
 | `--ai-model-prefix-save`  | `""` | Prefix for stored passage embeddings. |
-| `--log` | `false` | Enable application logging. |
+| `--log-level` | `3` | Detail level: `0`=Off, `1`=Error, `2`=Warn, `3`=Info, `4`=Debug. |
 | `--log-file` | `""` | Write application log output to a file. |
 
 ---
@@ -283,16 +283,16 @@ curl "http://localhost:35248/api/settings"
 
 ---
 
-### Unified Search & Article Retrieval: `/api`, `/api/search`, `/api/article`
+### Search & Article Retrieval: `/api/search`, `/api/article`
 
-A unified handler services `/api`, `/api/search`, and `/api/article`. When given article or entity identifiers (`id`, `article_id`, or `entity_id`), it returns full article sections. When given query text, coordinates, or time parameters, it performs unified multi-signal search.
+A unified handler services `/api/search` and `/api/article`. When given article or entity identifiers (`id`, `article_id`, or `entity_id`), it returns full article sections. When given query text, coordinates, or time parameters, it performs multi-signal search.
 
 #### Search Query Parameters:
 
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
 | `query` | string | Text search query. |
-| `mode` | string | Search mode: `hybrid` (default: RRF blend), `entity` (title/label FTS), `lexical` (section BM25), `semantic` (vector similarity), or `media` (title/author match). |
+| `mode` | string | Search mode: `hybrid` (default: RRF blend of active knowledge sources), `entity` (title/label FTS), `lexical` (section BM25), `semantic` (vector similarity), or `media` (title/author match). |
 | `latitude` | float | Center latitude for geographic restriction. |
 | `longitude` | float | Center longitude for geographic restriction. |
 | `radius` | float | Search radius in kilometers (default: `100.0`). |
@@ -375,6 +375,25 @@ Serves Terrarium-encoded PNG elevation tiles for 3D terrain rendering and dynami
 curl "http://localhost:35248/tiles/elevations/4/8/5.png"
 ```
 
+#### 4. Vector Feature & Centroid Extraction: `GET /api/map`
+Decodes MVT vector tiles around given coordinates to return feature centroids, bounding boxes, and properties, or retrieves a single feature's full geometry by ID.
+
+**Query Parameters:**
+*   `latitude` (float): Center latitude.
+*   `longitude` (float): Center longitude.
+*   `radius` (float): Search radius in meters (default: `1000.0`).
+*   `zoom` (int): Tile zoom level to decode (default: map `max_zoom`).
+*   `id` (string, optional): Feature ID to retrieve full geometry coordinates for a specific feature.
+
+**Examples:**
+```bash
+# List feature centroids within 1,000m
+curl "http://localhost:35248/api/map?latitude=41.8902&longitude=12.4922&radius=1000"
+
+# Fetch full geometry for a specific feature ID
+curl "http://localhost:35248/api/map?id=123456:buildings&latitude=41.8902&longitude=12.4922&radius=1000"
+```
+
 ---
 
 ## Model Context Protocol (MCP)
@@ -388,7 +407,7 @@ Cronotopia exposes a standard Model Context Protocol endpoint at `/mcp` supporti
     *   *Parameters:* `latitude` (number), `longitude` (number), `radius` (number, default: 50), `year` (int), `limit` (int, default: 20).
 2.  **`search_knowledge`** *(Enabled if Search modes are available)*
     *   Perform lexical, entity label, semantic, hybrid, or media search over Wikipedia articles, Wikidata entities, and media archives.
-    *   *Parameters:* `query` (string), `mode` (string: `"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`, or `"media"` depending on active capabilities), `limit` (int, default: 10).
+    *   *Parameters:* `query` (string), `mode` (string: `"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`, or `"media"` depending on active capabilities; defaults to the first active mode), `limit` (int, default: 10).
 3.  **`get_article`** *(Enabled if Lexical or Acta tables are present)*
     *   Retrieve full Wikipedia article sections by Wikipedia article ID or Wikidata QID integer.
     *   *Parameters:* `id` (int, optional), `article_id` (int, optional), `entity_id` (int, optional).

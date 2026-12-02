@@ -348,6 +348,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/article", handleUnifiedSearch)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/media", s.handleMedia)
+	mux.HandleFunc("/api/map", s.handleMap)
 	mux.HandleFunc("/tiles/", s.handleTiles)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/", ServeAssets)
