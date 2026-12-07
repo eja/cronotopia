@@ -25,31 +25,23 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-var timeProps = map[int]bool{
-	569: true, 570: true, 571: true, 575: true, 576: true,
-	577: true, 580: true, 582: true, 585: true, 729: true,
-	730: true, 746: true, 1191: true, 1249: true, 1319: true,
-	1326: true, 1619: true, 2031: true, 2032: true, 2669: true,
-	2754: true, 3999: true, 5204: true, 6949: true, 7124: true,
-	7125: true, 7588: true, 7589: true, 9667: true, 10135: true,
-}
-var placeProps = map[int]bool{625: true}
-var linkProps = map[int]bool{19: true, 20: true}
+var timeProps, placeProps, linkProps map[int]bool
 var propPatterns [][]byte
 
 func init() {
-	seen := make(map[int]bool)
-	for k := range timeProps {
-		seen[k] = true
-	}
-	for k := range placeProps {
-		seen[k] = true
-	}
-	for k := range linkProps {
-		seen[k] = true
-	}
-	for k := range seen {
-		propPatterns = append(propPatterns, []byte(`"`+"P"+strconv.Itoa(k)+`"`))
+	timeProps = make(map[int]bool)
+	placeProps = make(map[int]bool)
+	linkProps = make(map[int]bool)
+	for code, def := range propDefs {
+		switch def.Kind {
+		case PropTime:
+			timeProps[code] = true
+		case PropPlace:
+			placeProps[code] = true
+		case PropLink:
+			linkProps[code] = true
+		}
+		propPatterns = append(propPatterns, []byte(`"`+"P"+strconv.Itoa(code)+`"`))
 	}
 }
 
@@ -76,7 +68,8 @@ type TimeRecord struct {
 }
 
 type LinkRecord struct {
-	Code, Value int
+	Code  int
+	Value int
 }
 
 type PlaceRecord struct {
@@ -394,7 +387,7 @@ func parseWikidataStream(r io.Reader, out chan<- ExtractedData, totalSize int64,
 									var cv rawCoordinateValue
 									if json.Unmarshal(valRaw, &cv) == nil {
 										if cv.Globe == "" || cv.Globe == "http://www.wikidata.org/entity/Q2" {
-											data.Place = append(data.Place, PlaceRecord{pCode, cv.Latitude, cv.Longitude, cv.Precision})
+											data.Place = append(data.Place, PlaceRecord{Code: pCode, Lat: cv.Latitude, Lon: cv.Longitude, Precision: cv.Precision})
 											hasRelevant = true
 										}
 									}
@@ -404,7 +397,7 @@ func parseWikidataStream(r io.Reader, out chan<- ExtractedData, totalSize int64,
 									var ev rawEntityIdValue
 									if json.Unmarshal(valRaw, &ev) == nil {
 										if lVal, ok := parseID(ev.ID); ok {
-											data.Links = append(data.Links, LinkRecord{pCode, lVal})
+											data.Links = append(data.Links, LinkRecord{Code: pCode, Value: lVal})
 											hasRelevant = true
 										}
 									}

@@ -43,6 +43,7 @@ func GetEntityInfo(conn *sqlite.Conn, entityID int, targetLat, targetLon float64
 		for _, p := range places {
 			info.Places = append(info.Places, EventPlace{
 				Code:      p.code,
+				CodeLabel: PropLabel(p.code),
 				Latitude:  p.lat,
 				Longitude: p.lon,
 			})
@@ -97,11 +98,12 @@ func GetEntityInfo(conn *sqlite.Conn, entityID int, targetLat, targetLon float64
 	if len(times) > 0 {
 		for _, t := range times {
 			info.Times = append(info.Times, EventTime{
-				Code:  t.code,
-				Year:  t.y,
-				Month: t.m,
-				Day:   t.d,
-				Date:  FormatDateTime(t.y, t.m, t.d),
+				Code:      t.code,
+				CodeLabel: PropLabel(t.code),
+				Year:      t.y,
+				Month:     t.m,
+				Day:       t.d,
+				Date:      FormatDateTime(t.y, t.m, t.d),
 			})
 		}
 		first := times[0]

@@ -122,10 +122,12 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 				}
 				seenEntity[entID] = true
 				info := GetEntityInfo(conn, entID, p.Lat, p.Lon)
+				propCode := int(stmt.ColumnInt64(1))
 				candidates = append(candidates, EventResult{
 					ID:          entID,
 					ArticleID:   int(stmt.ColumnInt64(6)),
-					Code:        int(stmt.ColumnInt64(1)),
+					Code:        propCode,
+					CodeLabel:   PropLabel(propCode),
 					Lat:         info.Lat,
 					Lon:         info.Lon,
 					Year:        info.YearBegin,
@@ -218,10 +220,12 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 					timeDiff = int64(math.Abs(float64(jd - targetJD)))
 				}
 				info := GetEntityInfo(conn, entID, 0, 0)
+				propCode := int(stmt.ColumnInt64(1))
 				candidates = append(candidates, EventResult{
 					ID:          entID,
 					ArticleID:   int(stmt.ColumnInt64(8)),
-					Code:        int(stmt.ColumnInt64(1)),
+					Code:        propCode,
+					CodeLabel:   PropLabel(propCode),
 					Lat:         info.Lat,
 					Lon:         info.Lon,
 					Day:         int(stmt.ColumnInt64(2)),
@@ -340,10 +344,12 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 					timeDiff = int64(math.Abs(float64(jd - targetJD)))
 				}
 				info := GetEntityInfo(conn, entID, p.Lat, p.Lon)
+				propCode := int(stmt.ColumnInt64(1))
 				candidates = append(candidates, EventResult{
 					ID:          entID,
 					ArticleID:   int(stmt.ColumnInt64(10)),
-					Code:        int(stmt.ColumnInt64(1)),
+					Code:        propCode,
+					CodeLabel:   PropLabel(propCode),
 					Lat:         info.Lat,
 					Lon:         info.Lon,
 					Day:         int(stmt.ColumnInt64(4)),
@@ -493,6 +499,7 @@ func searchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, p Sear
 				Lon:       info.Lon,
 				Year:      info.YearBegin,
 				Code:      matchCode,
+				CodeLabel: PropLabel(matchCode),
 				DateBegin: info.DateBegin,
 				DateEnd:   info.DateEnd,
 				Times:     info.Times,
@@ -578,6 +585,7 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 			Lon:       info.Lon,
 			Year:      info.YearBegin,
 			Code:      matchCode,
+			CodeLabel: PropLabel(matchCode),
 			DateBegin: info.DateBegin,
 			DateEnd:   info.DateEnd,
 			Times:     info.Times,
@@ -677,6 +685,10 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 				}
 				if existing.item.Year == 0 && res.Year != 0 {
 					existing.item.Year = res.Year
+				}
+				if existing.item.Code == 0 && res.Code != 0 {
+					existing.item.Code = res.Code
+					existing.item.CodeLabel = res.CodeLabel
 				}
 				if existing.item.DateBegin == "" && res.DateBegin != "" {
 					existing.item.DateBegin = res.DateBegin

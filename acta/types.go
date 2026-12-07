@@ -24,15 +24,17 @@ type SearchParams struct {
 }
 
 type EventTime struct {
-	Code  int    `json:"code"`
-	Year  int    `json:"year"`
-	Month int    `json:"month,omitempty"`
-	Day   int    `json:"day,omitempty"`
-	Date  string `json:"date,omitempty"`
+	Code      int    `json:"code"`
+	CodeLabel string `json:"code_label,omitempty"`
+	Year      int    `json:"year"`
+	Month     int    `json:"month,omitempty"`
+	Day       int    `json:"day,omitempty"`
+	Date      string `json:"date,omitempty"`
 }
 
 type EventPlace struct {
 	Code      int     `json:"code"`
+	CodeLabel string  `json:"code_label,omitempty"`
 	Latitude  float64 `json:"latitude"`
 	Longitude float64 `json:"longitude"`
 }
@@ -41,6 +43,7 @@ type EventResult struct {
 	ID          int          `json:"id"`
 	ArticleID   int          `json:"article_id,omitempty"`
 	Code        int          `json:"code"`
+	CodeLabel   string       `json:"code_label,omitempty"`
 	Lat         float64      `json:"latitude"`
 	Lon         float64      `json:"longitude"`
 	Day         int          `json:"day"`
@@ -70,6 +73,7 @@ type SearchResult struct {
 	Lon       float64      `json:"longitude,omitempty"`
 	Year      int          `json:"year,omitempty"`
 	Code      int          `json:"code,omitempty"`
+	CodeLabel string       `json:"code_label,omitempty"`
 	DateBegin string       `json:"date_begin,omitempty"`
 	DateEnd   string       `json:"date_end,omitempty"`
 	Times     []EventTime  `json:"times,omitempty"`
