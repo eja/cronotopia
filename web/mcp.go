@@ -300,6 +300,34 @@ func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCRe
 			})
 		}
 
+		tools = append(tools, map[string]any{
+			"name":        "math_calc",
+			"description": "Evaluate a basic math operation: add, sub, mul, div, sqrt, exp, log, pow, abs, min, max, round, floor, ceil, sin, cos, tan, asin, acos, atan, atan2.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"operation": map[string]any{"type": "string"},
+					"a":         map[string]any{"type": "number"},
+					"b":         map[string]any{"type": "number"},
+				},
+				"required": []string{"operation"},
+			},
+		})
+		tools = append(tools, map[string]any{
+			"name":        "distance",
+			"description": "Compute the great-circle distance in kilometers between two points using the haversine formula.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"lat1": map[string]any{"type": "number"},
+					"lon1": map[string]any{"type": "number"},
+					"lat2": map[string]any{"type": "number"},
+					"lon2": map[string]any{"type": "number"},
+				},
+				"required": []string{"lat1", "lon1", "lat2", "lon2"},
+			},
+		})
+
 		resp.Result = map[string]any{
 			"tools": tools,
 		}
@@ -579,6 +607,71 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
 		}
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
+
+	case "math_calc":
+		op, _ := args["operation"].(string)
+		a, _ := args["a"].(float64)
+		b, _ := args["b"].(float64)
+		var res float64
+		var err error
+		switch op {
+		case "add":
+			res = atlas.MathAdd(a, b)
+		case "sub":
+			res = atlas.MathSub(a, b)
+		case "mul":
+			res = atlas.MathMul(a, b)
+		case "div":
+			res, err = atlas.MathDiv(a, b)
+		case "sqrt":
+			res, err = atlas.MathSqrt(a)
+		case "exp":
+			res = atlas.MathExp(a)
+		case "log":
+			res, err = atlas.MathLog(a)
+		case "pow":
+			res = atlas.MathPow(a, b)
+		case "abs":
+			res = atlas.MathAbs(a)
+		case "min":
+			res = atlas.MathMin(a, b)
+		case "max":
+			res = atlas.MathMax(a, b)
+		case "round":
+			res = atlas.MathRound(a)
+		case "floor":
+			res = atlas.MathFloor(a)
+		case "ceil":
+			res = atlas.MathCeil(a)
+		case "sin":
+			res = atlas.MathSin(a)
+		case "cos":
+			res = atlas.MathCos(a)
+		case "tan":
+			res = atlas.MathTan(a)
+		case "asin":
+			res, err = atlas.MathAsin(a)
+		case "acos":
+			res, err = atlas.MathAcos(a)
+		case "atan":
+			res = atlas.MathAtan(a)
+		case "atan2":
+			res = atlas.MathAtan2(a, b)
+		default:
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Unknown operation: " + op}}}
+		}
+		if err != nil {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
+		}
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": strconv.FormatFloat(res, 'f', -1, 64)}}}
+
+	case "distance":
+		lat1, _ := args["lat1"].(float64)
+		lon1, _ := args["lon1"].(float64)
+		lat2, _ := args["lat2"].(float64)
+		lon2, _ := args["lon2"].(float64)
+		d := atlas.HaversineDistance(lat1, lon1, lat2, lon2)
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": strconv.FormatFloat(d, 'f', -1, 64) + " km"}}}
 	}
 	return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Tool not found"}}}
 }

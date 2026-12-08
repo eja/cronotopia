@@ -3,6 +3,7 @@
 package atlas
 
 import (
+	"fmt"
 	"math"
 )
 
@@ -95,3 +96,59 @@ func TileXYToLatLon(tx, ty, z int, px, py int64, extent float64) [2]float64 {
 	lat := latRad * 180.0 / math.Pi
 	return [2]float64{lng, lat}
 }
+
+func MathAdd(a, b float64) float64 { return a + b }
+func MathSub(a, b float64) float64 { return a - b }
+func MathMul(a, b float64) float64 { return a * b }
+
+func MathDiv(a, b float64) (float64, error) {
+	if b == 0 {
+		return 0, fmt.Errorf("division by zero")
+	}
+	return a / b, nil
+}
+
+func MathSqrt(a float64) (float64, error) {
+	if a < 0 {
+		return 0, fmt.Errorf("square root of negative number")
+	}
+	return math.Sqrt(a), nil
+}
+
+func MathExp(a float64) float64 { return math.Exp(a) }
+
+func MathLog(a float64) (float64, error) {
+	if a <= 0 {
+		return 0, fmt.Errorf("logarithm of non-positive number")
+	}
+	return math.Log(a), nil
+}
+
+func MathPow(a, b float64) float64 { return math.Pow(a, b) }
+func MathAbs(a float64) float64    { return math.Abs(a) }
+func MathMin(a, b float64) float64 { return math.Min(a, b) }
+func MathMax(a, b float64) float64 { return math.Max(a, b) }
+func MathRound(a float64) float64  { return math.Round(a) }
+func MathFloor(a float64) float64  { return math.Floor(a) }
+func MathCeil(a float64) float64   { return math.Ceil(a) }
+
+func MathSin(a float64) float64 { return math.Sin(a) }
+func MathCos(a float64) float64 { return math.Cos(a) }
+func MathTan(a float64) float64 { return math.Tan(a) }
+
+func MathAsin(a float64) (float64, error) {
+	if a < -1 || a > 1 {
+		return 0, fmt.Errorf("asin argument out of range")
+	}
+	return math.Asin(a), nil
+}
+
+func MathAcos(a float64) (float64, error) {
+	if a < -1 || a > 1 {
+		return 0, fmt.Errorf("acos argument out of range")
+	}
+	return math.Acos(a), nil
+}
+
+func MathAtan(a float64) float64     { return math.Atan(a) }
+func MathAtan2(y, x float64) float64 { return math.Atan2(y, x) }
