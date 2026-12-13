@@ -25,7 +25,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.12.8"
+	Version = "8.12.13"
 )
 
 var (
@@ -48,6 +48,7 @@ func main() {
 	flag.StringVar(&options.etopoImport, "import-etopo", "", "Import NOAA ETOPO GeoTIFF into elevations table")
 	flag.StringVar(&options.mediaImport, "import-media", "", "Import media SQLite database")
 	flag.IntVar(&options.zoom, "zoom", 12, "Max zoom level")
+	flag.IntVar(&options.arc, "arc", 30, "Elevation arc size in seconds used by the ETOPO import")
 
 	flag.BoolVar(&options.aiSync, "ai-sync", false, "Generate vector embeddings for imported articles")
 	flag.BoolVar(&options.aiAnn, "ai-ann", true, "Generate ANN clustered vector index")
@@ -185,7 +186,7 @@ func main() {
 
 	if options.etopoImport != "" {
 		err := withConn(func(conn *sqlite.Conn) error {
-			return atlas.ImportETOPO(conn, options.etopoImport, options.zoom, numWorkers())
+			return atlas.ImportETOPO(conn, options.etopoImport, options.zoom, options.arc, numWorkers())
 		})
 		if err != nil {
 			log.Fatalf("ETOPO import error: %v", err)

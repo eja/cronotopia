@@ -7,11 +7,13 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"fmt"
+	"image/png"
 	"io"
 	"math"
 	"strconv"
 	"strings"
 
+	"cronotopia/vfs"
 	"zombiezen.com/go/sqlite"
 )
 
@@ -25,14 +27,15 @@ type TileFeature struct {
 }
 
 type TileCentroid struct {
-	ID         string         `json:"id"`
-	Layer      string         `json:"layer"`
-	Type       string         `json:"type"`
-	Height     *float64       `json:"height,omitempty"`
-	Elevation  *float64       `json:"elevation,omitempty"`
-	Properties map[string]any `json:"properties"`
-	Center     [2]float64     `json:"center"`
-	BBox       [4]float64     `json:"bbox"`
+	ID           string         `json:"id"`
+	Layer        string         `json:"layer"`
+	Type         string         `json:"type"`
+	Height       *float64       `json:"height,omitempty"`
+	Elevation    *float64       `json:"elevation,omitempty"`
+	ElevationArc *int           `json:"elevation_arc,omitempty"`
+	Properties   map[string]any `json:"properties"`
+	Center       [2]float64     `json:"center"`
+	BBox         [4]float64     `json:"bbox"`
 }
 
 type pbReader struct {
@@ -478,6 +481,20 @@ func ExtractTileCentroids(conn *sqlite.Conn, schema string, centerLat, centerLon
 		return nil, err
 	}
 
+	elevationsSchema := vfs.TableSchema(conn, "elevations")
+	elevationsArc := 0
+	if v := vfs.GetSetting(conn, "elevation_arc"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			elevationsArc = n
+		}
+	}
+	elevationsZoom := 0
+	if v := vfs.GetSetting(conn, "elevation_zoom"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			elevationsZoom = n
+		}
+	}
+
 	centroids := make([]TileCentroid, len(features))
 	for i, f := range features {
 		center, bbox := CalculateCentroidAndBBox(f.Geometry)
@@ -491,24 +508,33 @@ func ExtractTileCentroids(conn *sqlite.Conn, schema string, centerLat, centerLon
 			}
 		}
 		var elevation *float64
+		var elevationArc *int
 		for _, k := range []string{"elevation", "ele"} {
 			if v, ok := f.Properties[k]; ok {
 				if parsed := parseOptionalFloat(v); parsed != nil {
 					elevation = parsed
+					elevationArc = &[]int{0}[0]
 					break
 				}
 			}
 		}
+		if elevationsZoom > 0 && elevation == nil {
+			if v, ok := GetElevation(conn, elevationsSchema, center[1], center[0], elevationsZoom); ok {
+				elevation = &v
+				elevationArc = &elevationsArc
+			}
+		}
 
 		centroids[i] = TileCentroid{
-			ID:         f.ID,
-			Layer:      f.Layer,
-			Type:       f.Type,
-			Height:     height,
-			Elevation:  elevation,
-			Properties: f.Properties,
-			Center:     center,
-			BBox:       bbox,
+			ID:           f.ID,
+			Layer:        f.Layer,
+			Type:         f.Type,
+			Height:       height,
+			Elevation:    elevation,
+			ElevationArc: elevationArc,
+			Properties:   f.Properties,
+			Center:       center,
+			BBox:         bbox,
 		}
 	}
 	return centroids, nil
@@ -552,4 +578,69 @@ func ExtractFeatureByID(conn *sqlite.Conn, schema string, id string, minLon, min
 		}
 	}
 	return found, nil
+}
+
+func terrariumElevation(r, g, b uint8) float64 {
+	return float64(r)*256.0 + float64(g) + float64(b)/256.0 - 32768.0
+}
+
+func GetElevation(conn *sqlite.Conn, schema string, lat, lon float64, zoom int) (float64, bool) {
+	if zoom < 0 || zoom > 30 {
+		return 0, false
+	}
+	if lat > 85.05112878 {
+		lat = 85.05112878
+	} else if lat < -85.05112878 {
+		lat = -85.05112878
+	}
+
+	tx, ty := LatLonToTile(lat, lon, zoom)
+	data, err := GetElevationTileData(conn, schema, zoom, tx, ty)
+	if err != nil || len(data) == 0 {
+		return 0, false
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return 0, false
+	}
+	b := img.Bounds()
+	if b.Dx() <= 0 || b.Dy() <= 0 {
+		return 0, false
+	}
+
+	zExp := math.Pow(2, float64(zoom))
+	wX := (lon + 180.0) / 360.0
+	wY := (1.0 - math.Asinh(math.Tan(lat*math.Pi/180.0))/math.Pi) / 2.0
+	px := (wX*zExp - float64(tx)) * float64(b.Dx())
+	py := (wY*zExp - float64(ty)) * float64(b.Dy())
+
+	x0 := int(math.Floor(px))
+	y0 := int(math.Floor(py))
+	fx := px - float64(x0)
+	fy := py - float64(y0)
+	x1 := x0 + 1
+	y1 := y0 + 1
+
+	clamp := func(v, max int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > max {
+			return max
+		}
+		return v
+	}
+	x0 = clamp(x0, b.Dx()-1)
+	x1 = clamp(x1, b.Dx()-1)
+	y0 = clamp(y0, b.Dy()-1)
+	y1 = clamp(y1, b.Dy()-1)
+
+	at := func(x, y int) float64 {
+		r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+		return terrariumElevation(uint8(r>>8), uint8(g>>8), uint8(bl>>8))
+	}
+
+	top := at(x0, y0)*(1.0-fx) + at(x1, y0)*fx
+	bot := at(x0, y1)*(1.0-fx) + at(x1, y1)*fx
+	return top*(1.0-fy) + bot*fy, true
 }

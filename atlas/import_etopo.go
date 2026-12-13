@@ -426,7 +426,7 @@ type sampleCoord struct {
 	frac   float32
 }
 
-func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, workers int) error {
+func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, arc, workers int) error {
 	slog.Debug("Reading ETOPO GeoTIFF", "path", filePath)
 	start := time.Now()
 
@@ -442,6 +442,12 @@ func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, workers int) error
 	}
 
 	_ = sqlitex.Execute(conn, "DELETE FROM main.elevations", nil)
+
+	if arc <= 0 {
+		arc = 30
+	}
+	_ = sqlitex.Exec(conn, "INSERT OR REPLACE INTO main.settings (key, value) VALUES ('elevation_arc', ?)", nil, arc)
+	_ = sqlitex.Exec(conn, "INSERT OR REPLACE INTO main.settings (key, value) VALUES ('elevation_zoom', ?)", nil, maxZoom)
 
 	if workers <= 0 {
 		workers = runtime.GOMAXPROCS(0)

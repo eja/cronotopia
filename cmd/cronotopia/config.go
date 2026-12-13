@@ -53,6 +53,7 @@ type Config struct {
 	aiSync              bool
 	threads             int
 	zoom                int
+	arc                 int
 }
 
 func numWorkers() int {
