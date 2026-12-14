@@ -62,3 +62,11 @@ func GetArticle(conn *sqlite.Conn, articleID int) (ArticleResult, error) {
 		Media:     info.Media,
 	}, nil
 }
+
+func GetSection(conn *sqlite.Conn, sectionID int) (corpus.ArticleResultSection, error) {
+	return corpus.GetSection(conn, sectionID)
+}
+
+func GetSectionList(conn *sqlite.Conn, articleID int) ([]corpus.ArticleSectionMeta, error) {
+	return corpus.GetSectionList(conn, articleID)
+}

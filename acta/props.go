@@ -52,10 +52,3 @@ var propDefs = map[int]propDef{
 func PropLabel(code int) string {
 	return propDefs[code].Label
 }
-
-func PropKind(code int) int {
-	if d, ok := propDefs[code]; ok {
-		return d.Kind
-	}
-	return -1
-}

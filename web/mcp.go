@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cronotopia/acta"
 	"cronotopia/atlas"
@@ -81,7 +83,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer s.pool.Put(conn)
 
-		resp := s.processMCPCall(conn, req)
+		resp := s.processMCPCall(conn, req, clientIP(r))
 		respBytes, err := json.Marshal(resp)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -156,7 +158,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCResponse {
+func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest, ip string) jsonRPCResponse {
 	resp := jsonRPCResponse{JSONRPC: "2.0", ID: req.ID}
 
 	switch req.Method {
@@ -216,7 +218,7 @@ func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCRe
 			})
 		}
 
-		if caps.Lexical || caps.Acta {
+		if caps.Lexical || caps.Semantic {
 			tools = append(tools, map[string]any{
 				"name":        "get_article",
 				"description": "Retrieve full Wikipedia article sections by Wikipedia article ID or Wikidata QID integer.",
@@ -229,8 +231,29 @@ func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCRe
 					},
 				},
 			})
+			tools = append(tools, map[string]any{
+				"name":        "get_section",
+				"description": "Retrieve a single article section by its section ID.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id": map[string]any{"type": "integer", "description": "Section ID."},
+					},
+					"required": []string{"id"},
+				},
+			})
+			tools = append(tools, map[string]any{
+				"name":        "get_sections",
+				"description": "List all sections of an article by article ID.",
+				"inputSchema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id": map[string]any{"type": "integer", "description": "Wikipedia article ID."},
+					},
+					"required": []string{"id"},
+				},
+			})
 		}
-
 		if caps.Map {
 			tools = append(tools, map[string]any{
 				"name":        "get_map_config",
@@ -337,7 +360,9 @@ func (s *Server) processMCPCall(conn *sqlite.Conn, req jsonRPCRequest) jsonRPCRe
 			Arguments map[string]any `json:"arguments"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		start := time.Now()
 		resp.Result = s.executeMCPTool(conn, p.Name, p.Arguments)
+		slog.Debug("mcp", "method", req.Method, "tool", p.Name, "args", p.Arguments, "ip", ip, "duration", time.Since(start).Round(time.Microsecond).String())
 	default:
 		resp.Error = map[string]any{"code": -32601, "message": "Method not found"}
 	}
@@ -511,6 +536,44 @@ func (s *Server) executeMCPTool(conn *sqlite.Conn, name string, args map[string]
 			sb.WriteString(sec.Content + "\n\n")
 		}
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": sb.String()}}}
+
+	case "get_section":
+		var sectionID int
+		if f, ok := args["id"].(float64); ok {
+			sectionID = int(f)
+		} else if str, ok := args["id"].(string); ok {
+			sectionID, _ = strconv.Atoi(str)
+		}
+		if sectionID <= 0 {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Missing or invalid section id"}}}
+		}
+		sec, err := acta.GetSection(conn, sectionID)
+		if err != nil {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
+		}
+		data, _ := json.MarshalIndent(sec, "", "  ")
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
+
+	case "get_sections":
+		var articleID int
+		if f, ok := args["id"].(float64); ok {
+			articleID = int(f)
+		} else if str, ok := args["id"].(string); ok {
+			articleID, _ = strconv.Atoi(str)
+		}
+		if articleID <= 0 {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Missing or invalid id"}}}
+		}
+
+		secs, err := acta.GetSectionList(conn, articleID)
+		if err != nil {
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
+		}
+		if secs == nil {
+			secs = []corpus.ArticleSectionMeta{}
+		}
+		data, _ := json.MarshalIndent(secs, "", "  ")
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(data)}}}
 
 	case "get_map_config":
 		cfg := atlas.GetMapConfig(conn)

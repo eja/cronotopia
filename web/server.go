@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
+	"time"
 
 	"cronotopia/atlas"
 	"cronotopia/corpus"
@@ -109,14 +111,67 @@ func (s *Server) getAvailableModes(caps ServerCapabilities) []string {
 	return modes
 }
 
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if ip, _, _ := strings.Cut(xff, ","); strings.TrimSpace(ip) != "" {
+			return strings.TrimSpace(ip)
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func (s *Server) logRequest(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next(sw, r)
+		slog.Debug("request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"query", r.URL.RawQuery,
+			"status", sw.status,
+			"ip", clientIP(r),
+			"duration", time.Since(start).Round(time.Microsecond).String(),
+		)
+	}
+}
+
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/api/search", s.handleUnifiedSearch)
-	mux.HandleFunc("/api/article", s.handleUnifiedSearch)
-	mux.HandleFunc("/api/settings", s.handleSettings)
-	mux.HandleFunc("/api/media", s.handleMedia)
-	mux.HandleFunc("/api/map", s.handleMap)
+	mux.HandleFunc("/api/search", s.logRequest(s.handleUnifiedSearch))
+	mux.HandleFunc("/api/article", s.logRequest(s.handleUnifiedSearch))
+	mux.HandleFunc("/api/section", s.logRequest(s.handleSection))
+	mux.HandleFunc("/api/sections", s.logRequest(s.handleSections))
+	mux.HandleFunc("/api/settings", s.logRequest(s.handleSettings))
+	mux.HandleFunc("/api/media", s.logRequest(s.handleMedia))
+	mux.HandleFunc("/api/map", s.logRequest(s.handleMap))
 	mux.HandleFunc("/tiles/", s.handleTiles)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/", ServeAssets)

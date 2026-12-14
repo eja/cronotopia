@@ -506,3 +506,74 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request) {
 
 	http.Error(w, "Missing query parameters", http.StatusBadRequest)
 }
+
+func (s *Server) handleSection(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	conn := s.pool.Get(r.Context())
+	if conn == nil {
+		http.Error(w, "Database busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.pool.Put(conn)
+
+	idStr := r.URL.Query().Get("id")
+	id, _ := strconv.Atoi(idStr)
+	if id <= 0 {
+		http.Error(w, "Missing or invalid section id", http.StatusBadRequest)
+		return
+	}
+
+	sec, err := acta.GetSection(conn, id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(sec)
+}
+
+func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	conn := s.pool.Get(r.Context())
+	if conn == nil {
+		http.Error(w, "Database busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.pool.Put(conn)
+
+	idStr := r.URL.Query().Get("id")
+	articleID, _ := strconv.Atoi(idStr)
+	if articleID <= 0 {
+		http.Error(w, "Missing or invalid article id", http.StatusBadRequest)
+		return
+	}
+
+	secs, err := acta.GetSectionList(conn, articleID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	if secs == nil {
+		secs = []corpus.ArticleSectionMeta{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(secs)
+}

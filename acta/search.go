@@ -17,29 +17,7 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
-func targetAttrs(query string, p SearchParams) map[string]any {
-	m := map[string]any{}
-	if query != "" {
-		m["query"] = query
-	}
-	if p.HasSpace || p.Lat != 0 || p.Lon != 0 {
-		r := p.RadiusKm
-		if r <= 0 {
-			r = 100.0
-		}
-		m["space"] = map[string]any{"latitude": p.Lat, "longitude": p.Lon, "radius": r}
-	}
-	if p.HasTime || p.Year != 0 || p.Month != 0 || p.Day != 0 {
-		m["time"] = map[string]any{"year": p.Year, "month": p.Month, "day": p.Day, "range": p.Range}
-	}
-	if p.Limit > 0 {
-		m["limit"] = p.Limit
-	}
-	return m
-}
-
 func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
-	start := time.Now()
 	searchType := "events:none"
 	candidates := make([]EventResult, 0)
 	var err error
@@ -48,7 +26,6 @@ func SearchEvents(conn *sqlite.Conn, p SearchParams) ([]EventResult, error) {
 			slog.Error("search", "type", searchType, "error", err)
 			return
 		}
-		slog.Debug("search", "type", searchType, "target", targetAttrs("", p), "results", len(candidates), "duration", time.Since(start).Round(time.Microsecond).String())
 	}()
 
 	hasSpace := p.HasSpace || (p.Lat != 0 || p.Lon != 0)
@@ -525,16 +502,11 @@ func SearchEntityLabels(conn *sqlite.Conn, searchQuery string, limit int, search
 	if len(searchParams) > 0 {
 		p = searchParams[0]
 	}
-	logParams := p
-	if logParams.Limit <= 0 {
-		logParams.Limit = limit
-	}
-	results, dur, err := searchEntityLabels(conn, searchQuery, limit, p)
+	results, _, err := searchEntityLabels(conn, searchQuery, limit, p)
 	if err != nil {
 		slog.Error("search", "type", "entity", "error", err)
 		return nil, err
 	}
-	slog.Debug("search", "type", "entity", "target", targetAttrs(searchQuery, logParams), "results", len(results), "duration", dur.Round(time.Microsecond).String())
 	return results, nil
 }
 
@@ -577,6 +549,7 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 		results = append(results, SearchResult{
 			EntityID:  m.EntityID,
 			ArticleID: m.ArticleID,
+			SectionID: m.SectionID,
 			Title:     m.Title,
 			Text:      m.Content,
 			Snippet:   m.Snippet,
@@ -601,17 +574,12 @@ func EnrichMatches(conn *sqlite.Conn, matches []corpus.SectionMatch, matchType s
 }
 
 func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int, searchParams ...SearchParams) ([]SearchResult, error) {
-	start := time.Now()
 	if limit <= 0 {
 		limit = 10
 	}
 	var p SearchParams
 	if len(searchParams) > 0 {
 		p = searchParams[0]
-	}
-	logParams := p
-	if logParams.Limit <= 0 {
-		logParams.Limit = limit
 	}
 	candidateLimit := limit * 6
 	if candidateLimit < 60 {
@@ -623,35 +591,28 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 	var lastErr error
 	enrichParams := p
 	enrichParams.Limit = candidateLimit
-	entResults, entDur, err := searchEntityLabels(conn, query, candidateLimit, enrichParams)
+	entResults, _, err := searchEntityLabels(conn, query, candidateLimit, enrichParams)
 	if err != nil {
 		lastErr = err
 	}
-	lexStart := time.Now()
 	var lexResults []SearchResult
-	rawLex, _, err := corpus.SearchLexicalWithStats(conn, query, candidateLimit)
+	rawLex, err := corpus.SearchLexical(conn, query, candidateLimit)
 	if err != nil {
 		lastErr = err
 	} else {
 		lexResults = EnrichMatches(conn, rawLex, "L", enrichParams)
 	}
-	lexDur := time.Since(lexStart)
 
-	semStart := time.Now()
 	var semResults []SearchResult
-	vecStats := corpus.VectorSearchStats{Mode: "disabled"}
 	if eng != nil {
-		rawSem, stats, err := corpus.SearchVectorsWithStats(conn, eng, query, candidateLimit)
-		vecStats = stats
+		rawSem, err := corpus.SearchVectors(conn, eng, query, candidateLimit)
 		if err != nil {
 			lastErr = err
 		} else {
 			semResults = EnrichMatches(conn, rawSem, "S", enrichParams)
 		}
 	}
-	semDur := time.Since(semStart)
 
-	mergeStart := time.Now()
 	type candidate struct {
 		item     SearchResult
 		rrfScore float64
@@ -709,6 +670,9 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 				if len(existing.item.Media) == 0 && len(res.Media) > 0 {
 					existing.item.Media = res.Media
 				}
+				if existing.item.SectionID == 0 && res.SectionID != 0 {
+					existing.item.SectionID = res.SectionID
+				}
 				existing.item.Type = "H"
 			} else {
 				candMap[key] = &candidate{
@@ -752,25 +716,11 @@ func SearchHybrid(conn *sqlite.Conn, eng *corpus.Engine, query string, limit int
 		}
 		results[i] = c.item
 	}
-	mergeDur := time.Since(mergeStart)
-	totalDur := time.Since(start)
 
 	if len(results) == 0 && lastErr != nil {
 		slog.Error("search", "type", "hybrid", "error", lastErr)
 		return []SearchResult{}, lastErr
 	}
-	slog.Debug("search", "type", "hybrid",
-		"target", targetAttrs(query, logParams),
-		"entity", map[string]any{"results": len(entResults), "duration": entDur.Round(time.Microsecond).String()},
-		"lexical", map[string]any{"results": len(lexResults), "duration": lexDur.Round(time.Microsecond).String()},
-		"semantic", map[string]any{
-			"duration":          semDur.Round(time.Microsecond).String(),
-			"results":           len(semResults),
-			"mode":              vecStats.Mode,
-			"embeddingDuration": vecStats.EmbedDuration.Round(time.Microsecond).String(),
-			"scanDuration":      vecStats.ScanDuration.Round(time.Microsecond).String()},
-		"merge", map[string]any{"results": len(results), "duration": mergeDur.Round(time.Microsecond).String()},
-		"results", len(results), "duration", totalDur.Round(time.Microsecond).String())
 
 	return results, nil
 }

@@ -64,6 +64,7 @@ type EventResult struct {
 type SearchResult struct {
 	ArticleID int          `json:"article_id,omitempty"`
 	EntityID  int          `json:"entity_id,omitempty"`
+	SectionID int          `json:"section_id,omitempty"`
 	Title     string       `json:"title,omitempty"`
 	Text      string       `json:"text"`
 	Type      string       `json:"type,omitempty"`

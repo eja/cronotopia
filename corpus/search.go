@@ -61,16 +61,6 @@ func NormalizeBM25(score float64) float64 {
 	return (1.0 - math.Exp(-c*rawScore)) * 100.0
 }
 
-func articlesJoinExprs(conn *sqlite.Conn) (string, string, string) {
-	artSchema := vfs.TableSchema(conn, "articles")
-	if !vfs.HasSchemaTable(conn, artSchema, "articles") {
-		return "s.title", "0", ""
-	}
-	return "COALESCE(a.title, s.title)",
-		"COALESCE(a.id, 0)",
-		fmt.Sprintf("LEFT JOIN %s.articles a ON a.id = (SELECT id FROM %s.articles WHERE entity_id = s.entity_id ORDER BY id LIMIT 1)", artSchema, artSchema)
-}
-
 func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionMatch, time.Duration, error) {
 	start := time.Now()
 	sanitized := SanitizeQuery(searchQuery)
@@ -142,8 +132,6 @@ func SearchLexical(conn *sqlite.Conn, searchQuery string, limit int) ([]SectionM
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 		slog.Error("search", attrs...)
-	} else {
-		slog.Debug("search", attrs...)
 	}
 	if err != nil {
 		return nil, err
@@ -278,8 +266,6 @@ func SearchVectors(conn *sqlite.Conn, eng *Engine, query string, limit int) ([]S
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 		slog.Error("search", attrs...)
-	} else {
-		slog.Debug("search", attrs...)
 	}
 	if err != nil {
 		return nil, err
