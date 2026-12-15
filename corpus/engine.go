@@ -7,7 +7,9 @@ import (
 	"context"
 	"cronotopia/vfs"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
@@ -33,10 +36,11 @@ type Config struct {
 }
 
 type Engine struct {
-	mu     sync.RWMutex
-	tok    *bpeTokenizer
-	mdl    *qwen3Model
-	config Config
+	mu         sync.RWMutex
+	tok        *bpeTokenizer
+	mdl        *qwen3Model
+	config     Config
+	httpClient *http.Client
 }
 
 type VectorDistance struct {
@@ -51,10 +55,39 @@ type annItem struct {
 	emb []float32
 }
 
+type sectionItem struct {
+	id   int
+	text string
+}
+
+type apiStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *apiStatusError) Error() string {
+	return fmt.Sprintf("API HTTP %d: %s", e.StatusCode, e.Body)
+}
+
 func NewEngine(cfg Config) *Engine {
 	return &Engine{
 		config: cfg,
+		httpClient: &http.Client{
+			Timeout: 120 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 16,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
+}
+
+func (e *Engine) getHTTPClient() *http.Client {
+	if e.httpClient != nil {
+		return e.httpClient
+	}
+	return &http.Client{Timeout: 120 * time.Second}
 }
 
 func InitSchema(conn *sqlite.Conn) error {
@@ -178,6 +211,20 @@ func (e *Engine) Embeddings(input string) ([]float32, error) {
 }
 
 func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
+	res, err := e.apiEmbeddingsBatch([]string{input})
+	if err != nil {
+		return nil, err
+	}
+	if len(res) == 0 || len(res[0]) == 0 {
+		return nil, fmt.Errorf("empty embedding returned")
+	}
+	return res[0], nil
+}
+
+func (e *Engine) apiEmbeddingsBatch(inputs []string) ([][]float32, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
 	type reqPayload struct {
 		Model string   `json:"model"`
 		Input []string `json:"input"`
@@ -191,9 +238,12 @@ func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	payload := reqPayload{Model: e.config.Model, Input: []string{input}}
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(context.TODO(), "POST", e.config.ApiUrl, bytes.NewBuffer(body))
+	payload := reqPayload{Model: e.config.Model, Input: inputs}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(context.Background(), "POST", e.config.ApiUrl, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -201,12 +251,20 @@ func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
 	if e.config.ApiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+e.config.ApiKey)
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := e.getHTTPClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, &apiStatusError{
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(raw)),
+		}
+	}
+
 	var res respPayload
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return nil, err
@@ -214,7 +272,89 @@ func (e *Engine) apiEmbeddings(input string) ([]float32, error) {
 	if len(res.Data) == 0 {
 		return nil, fmt.Errorf("no embedding returned: %s", res.Error.Message)
 	}
-	return res.Data[0].Embedding, nil
+
+	out := make([][]float32, len(inputs))
+	for _, d := range res.Data {
+		if d.Index >= 0 && d.Index < len(out) {
+			out[d.Index] = d.Embedding
+		}
+	}
+	return out, nil
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func (e *Engine) embedBatchSafe(inputs []string) ([][]float32, error) {
+	embs, err := e.apiEmbeddingsBatch(inputs)
+	if err == nil {
+		return embs, nil
+	}
+
+	var statusErr *apiStatusError
+	if !errors.As(err, &statusErr) || (statusErr.StatusCode != 400 && statusErr.StatusCode != 413 && statusErr.StatusCode != 500) {
+		return nil, err
+	}
+
+	if len(inputs) == 1 {
+		n := utf8.RuneCountInString(inputs[0])
+		for attempt := 0; attempt < 4 && n > 256; attempt++ {
+			n /= 2
+			short := truncateRunes(inputs[0], n)
+			if retry, retryErr := e.apiEmbeddingsBatch([]string{short}); retryErr == nil {
+				return retry, nil
+			}
+		}
+		return nil, err
+	}
+
+	mid := len(inputs) / 2
+	left, errL := e.embedBatchSafe(inputs[:mid])
+	right, errR := e.embedBatchSafe(inputs[mid:])
+	if errL != nil && errR != nil {
+		return nil, errL
+	}
+
+	out := make([][]float32, len(inputs))
+	if errL == nil {
+		copy(out[:mid], left)
+	}
+	if errR == nil {
+		copy(out[mid:], right)
+	}
+	return out, nil
+}
+
+func (e *Engine) embedSections(items []sectionItem) ([][]float32, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if e.config.Api {
+		inputs := make([]string, len(items))
+		for i, item := range items {
+			inputs[i] = e.config.ModelPrefixSave + item.text
+		}
+		return e.embedBatchSafe(inputs)
+	}
+
+	out := make([][]float32, len(items))
+	for i, item := range items {
+		emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
+		if err != nil {
+			slog.Error("Embedding error", "section", item.id, "error", err)
+			continue
+		}
+		out[i] = emb
+	}
+	return out, nil
 }
 
 func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
@@ -257,11 +397,7 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 			placeholders[idx] = "?"
 			args[idx] = id
 		}
-		type secItem struct {
-			id   int
-			text string
-		}
-		var items []secItem
+		var items []sectionItem
 		query := fmt.Sprintf(`
 			SELECT s.id, COALESCE(a.title, s.title), s.content
 			FROM %s.sections s
@@ -271,25 +407,26 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
-				items = append(items, secItem{
+				items = append(items, sectionItem{
 					id:   int(stmt.ColumnInt64(0)),
 					text: stmt.ColumnText(1) + "\n\n" + stmt.ColumnText(2),
 				})
 				return nil
 			},
 		})
+		embs, embErr := e.embedSections(items)
+		if embErr != nil {
+			slog.Error("Batch embedding error", "error", embErr)
+			continue
+		}
 		endTx, txErr := sqlitex.ImmediateTransaction(conn)
 		if txErr != nil {
 			slog.Error("Transaction start error", "error", txErr)
 			continue
 		}
 		inserted := 0
-		for _, item := range items {
-			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
-			if err != nil {
-				slog.Error("Embedding error", "section", item.id, "error", err)
-				continue
-			}
+		for idx, item := range items {
+			emb := embs[idx]
 			if len(emb) == 0 {
 				continue
 			}
@@ -629,11 +766,7 @@ func (e *Engine) bootstrapANN(conn *sqlite.Conn, size int, secSchema, artSchema 
 			placeholders[idx] = "?"
 			args[idx] = id
 		}
-		type secItem struct {
-			id   int
-			text string
-		}
-		var batch []secItem
+		var batch []sectionItem
 		query := fmt.Sprintf(`
 			SELECT s.id, COALESCE(a.title, s.title), s.content
 			FROM %s.sections s
@@ -643,19 +776,20 @@ func (e *Engine) bootstrapANN(conn *sqlite.Conn, size int, secSchema, artSchema 
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
-				batch = append(batch, secItem{
+				batch = append(batch, sectionItem{
 					id:   int(stmt.ColumnInt64(0)),
 					text: stmt.ColumnText(1) + "\n\n" + stmt.ColumnText(2),
 				})
 				return nil
 			},
 		})
-		for _, item := range batch {
-			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
-			if err != nil {
-				slog.Error("Embedding error", "section", item.id, "error", err)
-				continue
-			}
+		embs, embErr := e.embedSections(batch)
+		if embErr != nil {
+			slog.Error("ANN bootstrap batch embedding error", "error", embErr)
+			continue
+		}
+		for idx, item := range batch {
+			emb := embs[idx]
 			if len(emb) < size {
 				continue
 			}
@@ -783,11 +917,7 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 			placeholders[idx] = "?"
 			args[idx] = id
 		}
-		type secItem struct {
-			id   int
-			text string
-		}
-		var items []secItem
+		var items []sectionItem
 		query := fmt.Sprintf(`
 			SELECT s.id, COALESCE(a.title, s.title), s.content
 			FROM %s.sections s
@@ -797,25 +927,27 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 		_ = sqlitex.Execute(conn, query, &sqlitex.ExecOptions{
 			Args: args,
 			ResultFunc: func(stmt *sqlite.Stmt) error {
-				items = append(items, secItem{
+				items = append(items, sectionItem{
 					id:   int(stmt.ColumnInt64(0)),
 					text: stmt.ColumnText(1) + "\n\n" + stmt.ColumnText(2),
 				})
 				return nil
 			},
 		})
+		embs, embErr := e.embedSections(items)
+		if embErr != nil {
+			slog.Error("ANN sync batch embedding error", "error", embErr)
+			continue
+		}
 		endTx, txErr := sqlitex.ImmediateTransaction(conn)
 		if txErr != nil {
 			slog.Error("Transaction start error", "error", txErr)
 			continue
 		}
+		pendingChunks := make(map[int64][]byte)
 		inserted := 0
-		for _, item := range items {
-			emb, err := e.Embeddings(e.config.ModelPrefixSave + item.text)
-			if err != nil {
-				slog.Error("Embedding error", "section", item.id, "error", err)
-				continue
-			}
+		for idx, item := range items {
+			emb := embs[idx]
 			if len(emb) < size {
 				continue
 			}
@@ -844,14 +976,17 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 				})
 			}
 			cutBytes := Float32ToBytes(cut)
-			_ = sqlitex.Execute(conn, "UPDATE vectors_ann_chunks SET chunk = chunk || ? WHERE id = ?", &sqlitex.ExecOptions{
-				Args: []any{cutBytes, ac.chunkID},
-			})
+			pendingChunks[ac.chunkID] = append(pendingChunks[ac.chunkID], cutBytes...)
 			_ = sqlitex.Execute(conn, "INSERT INTO vectors_ann_index (chunk_id, chunk_position, vectors_id) VALUES (?, ?, ?)", &sqlitex.ExecOptions{
 				Args: []any{ac.chunkID, ac.count, item.id},
 			})
 			ac.count++
 			inserted++
+		}
+		for chunkID, blob := range pendingChunks {
+			_ = sqlitex.Execute(conn, "UPDATE vectors_ann_chunks SET chunk = chunk || ? WHERE id = ?", &sqlitex.ExecOptions{
+				Args: []any{blob, chunkID},
+			})
 		}
 		var commitErr error
 		endTx(&commitErr)
