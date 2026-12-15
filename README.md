@@ -109,7 +109,7 @@ Cronotopia operates in one of five modes:
 
 #### Import ETOPO Elevation Data
 ```bash
-./build/cronotopia --db cronotopia.db --import-etopo ./ETOPO_2022_v1_30s_N90W180_surface.tif --zoom 7
+./build/cronotopia --db cronotopia.db --import-etopo ./ETOPO_2022_v1_30s_N90W180_surface.tif --zoom 7 --arc 30
 ```
 
 #### Import Wikipedia HTML Dump
@@ -223,6 +223,7 @@ The web UI will be available at `http://localhost:35248`.
 | `--decompress` | `false` | Decompress primary database (`--db`) from seekable Zstandard (`.zst`). |
 | `--threads` | `0` | Number of worker threads (0 = number of CPU cores). |
 | `--zoom` | `12` | Max zoom level for PMTiles/ETOPO import. |
+| `--arc` | `30` | Elevation arc size in seconds used by ETOPO import. |
 | `--web-host` | `127.0.0.1` | Web and API server listen host. |
 | `--web-port` | `35248` | Web and API server listen port. |
 | `--import-corpus` | `""` | Append pre-structured corpus from JSON Lines file (`.jsonl`, `.gz`, `.bz2`). |
@@ -246,6 +247,8 @@ The web UI will be available at `http://localhost:35248`.
 | `--ai-model-prefix-save`  | `""` | Prefix for stored passage embeddings. |
 | `--log-level` | `3` | Detail level: `0`=Off, `1`=Error, `2`=Warn, `3`=Info, `4`=Debug. |
 | `--log-file` | `""` | Write application log output to a file. |
+
+> **Note:** When `--ai-model`, `--ai-ann-size`, `--ai-model-prefix-save`, or `--ai-model-prefix-search` are not explicitly set on the command line, Cronotopia automatically falls back to matching values stored in the database `settings` table (such as those imported from Wikilite).
 
 ---
 
