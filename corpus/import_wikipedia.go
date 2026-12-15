@@ -19,6 +19,13 @@ import (
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
+type structuredPart struct {
+	Type     string           `json:"type"`
+	Name     string           `json:"name"`
+	Value    string           `json:"value"`
+	HasParts []structuredPart `json:"has_parts"`
+}
+
 type inputArticle struct {
 	MainEntity struct {
 		Identifier string `json:"identifier"`
@@ -27,7 +34,9 @@ type inputArticle struct {
 	ArticleBody struct {
 		HTML string `json:"html"`
 	} `json:"article_body"`
-	Identifier int `json:"identifier"`
+	Abstract   string           `json:"abstract"`
+	Sections   []structuredPart `json:"sections"`
+	Identifier int              `json:"identifier"`
 }
 
 type byteCounter struct {
@@ -144,7 +153,9 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 		} else if err != nil {
 			return err
 		}
-		if art.ArticleBody.HTML == "" {
+
+		abstract := strings.TrimSpace(art.Abstract)
+		if art.ArticleBody.HTML == "" && len(art.Sections) == 0 && abstract == "" {
 			continue
 		}
 
@@ -162,14 +173,24 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 			Args: []any{art.Identifier, qID, art.Name},
 		})
 
-		doc, err := html.Parse(strings.NewReader(art.ArticleBody.HTML))
-		if err == nil {
-			sections := extractHTMLSections(doc)
-			for _, sec := range sections {
-				_ = sqlitex.Execute(conn, `INSERT INTO sections (article_id, title, content, pow) VALUES (?, ?, ?, ?)`, &sqlitex.ExecOptions{
-					Args: []any{art.Identifier, sec.title, sec.content, sec.pow},
-				})
+		var sections []rawSection
+		switch {
+		case art.ArticleBody.HTML != "":
+			if doc, err := html.Parse(strings.NewReader(art.ArticleBody.HTML)); err == nil {
+				sections = extractHTMLSections(doc)
 			}
+		case len(art.Sections) > 0:
+			sections = extractStructuredSections(art.Sections)
+		case abstract != "":
+			sections = []rawSection{{
+				content: abstract,
+			}}
+		}
+
+		for _, sec := range sections {
+			_ = sqlitex.Execute(conn, `INSERT INTO sections (article_id, title, content, pow) VALUES (?, ?, ?, ?)`, &sqlitex.ExecOptions{
+				Args: []any{art.Identifier, sec.title, sec.content, sec.pow},
+			})
 		}
 
 		count++
@@ -181,6 +202,59 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 	}
 	deferFn(&err)
 	return nil
+}
+
+func extractStructuredSections(parts []structuredPart) []rawSection {
+	var sections []rawSection
+	var currentTitle string
+	var currentPow int
+	var currentTexts []string
+
+	flush := func() {
+		if len(currentTexts) > 0 {
+			sections = append(sections, rawSection{
+				title:   currentTitle,
+				content: strings.TrimSpace(strings.Join(currentTexts, "\n\n")),
+				pow:     currentPow,
+			})
+			currentTexts = nil
+		}
+	}
+
+	var walk func([]structuredPart, int)
+	walk = func(nodes []structuredPart, depth int) {
+		for _, n := range nodes {
+			switch n.Type {
+			case "section":
+				flush()
+				if depth == 0 && n.Name == "Abstract" {
+					currentTitle = ""
+					currentPow = 0
+				} else {
+					currentTitle = n.Name
+					currentPow = min(depth+2, 6)
+				}
+				walk(n.HasParts, depth+1)
+			case "paragraph":
+				if t := strings.TrimSpace(n.Value); t != "" {
+					currentTexts = append(currentTexts, t)
+				}
+			case "list_item":
+				if t := strings.TrimSpace(n.Value); t != "" {
+					currentTexts = append(currentTexts, t)
+				}
+				if len(n.HasParts) > 0 {
+					walk(n.HasParts, depth)
+				}
+			case "list":
+				walk(n.HasParts, depth)
+			}
+		}
+	}
+
+	walk(parts, 0)
+	flush()
+	return sections
 }
 
 func extractHTMLSections(node *html.Node) []rawSection {
