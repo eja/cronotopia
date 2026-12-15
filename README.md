@@ -56,7 +56,7 @@ Cronotopia is structured around four orthogonal domain packages, a virtual file 
     *   Direct extraction of vector feature geometries, centroids, and bounding boxes via map APIs and MCP tools.
     *   Graceful fallback to a full-width reading and search interface when map tiles are omitted.
 *   **Interactive Database Shell:** Built-in interactive SQLite terminal.
-*   **Model Context Protocol (MCP):** Native `/mcp` endpoint dynamically exposing historical, semantic, media, and vector map tools over JSON-RPC 2.0 (POST) and Server-Sent Events (GET) based on active database capabilities.
+*   **Model Context Protocol (MCP):** Native `/mcp` endpoint dynamically exposing historical, semantic, media, math, and vector map tools over JSON-RPC 2.0 (POST) and Server-Sent Events (GET) based on active database capabilities.
 
 ## Installation
 
@@ -285,7 +285,7 @@ curl "http://localhost:35248/api/settings"
 
 ### Search & Article Retrieval: `/api/search`, `/api/article`
 
-A unified handler services `/api/search` and `/api/article`. When given article or entity identifiers (`id`, `article_id`, or `entity_id`), it returns full article sections. When given query text, coordinates, or time parameters, it performs multi-signal search.
+A unified handler services `/api/search` and `/api/article`. When given article or entity identifiers (`id`, `article_id`, or `entity_id`), it returns full article sections enriched with entity metadata (`latitude`, `longitude`, `year`, `date_begin`, `date_end`, and associated `media` when available). When given query text, coordinates, or time parameters, it performs multi-signal search.
 
 #### Search Query Parameters:
 
@@ -310,6 +310,8 @@ A unified handler services `/api/search` and `/api/article`. When given article 
 *   `H`: Hybrid multi-signal match (RRF fusion).
 *   `M`: Media match (books, musical scores).
 
+Search result objects also include `section_id` (when matched to a section), `code_label`, `date_begin`, `date_end`, `times`, `places`, and `media` where applicable.
+
 **Search Examples:**
 ```bash
 # Search events around Alexandria in 48 BCE
@@ -330,6 +332,25 @@ curl "http://localhost:35248/api/search?query=Bach&mode=media"
 ```bash
 curl "http://localhost:35248/api/article?id=8467"
 curl "http://localhost:35248/api/article?article_id=10524"
+```
+
+---
+
+### Section Retrieval: `GET /api/sections`, `GET /api/section`
+
+Retrieve an article's section list or a single section's full content without fetching the entire article.
+
+**Query Parameters:**
+*   `GET /api/sections?id={article_id}`: Returns an array of section metadata (`id`, `title`) for the specified Wikipedia `article_id`.
+*   `GET /api/section?id={section_id}`: Returns a single section object (`id`, `title`, `content`) by its `section_id`.
+
+**Examples:**
+```bash
+# List all sections for article ID 10524
+curl "http://localhost:35248/api/sections?id=10524"
+
+# Fetch a single section by section ID
+curl "http://localhost:35248/api/section?id=42001"
 ```
 
 ---
@@ -364,7 +385,7 @@ curl "http://localhost:35248/api/settings"
 ```
 
 #### 2. Vector Tile: `GET /tiles/{z}/{x}/{y}.pbf`
-Serves vector tiles directly from the `tiles` schema. Returns gzip-compressed Protocol Buffers (`application/x-protobuf`).
+Serves vector tiles directly from the `tiles` schema. Returns Protocol Buffers (`application/x-protobuf`, with `Content-Encoding: gzip` when compressed).
 ```bash
 curl "http://localhost:35248/tiles/14/8711/5684.pbf"
 ```
@@ -376,7 +397,7 @@ curl "http://localhost:35248/tiles/elevations/4/8/5.png"
 ```
 
 #### 4. Vector Feature & Centroid Extraction: `GET /api/map`
-Decodes MVT vector tiles around given coordinates to return feature centroids, bounding boxes, and properties, or retrieves a single feature's full geometry by ID.
+Decodes MVT vector tiles around given coordinates to return feature centroids, bounding boxes, properties, and optional `height` and `elevation` / `elevation_arc` (from tile properties or interpolated from ETOPO elevation tiles), or retrieves a single feature's full geometry by ID.
 
 **Query Parameters:**
 *   `latitude` (float): Center latitude.
@@ -404,28 +425,40 @@ Cronotopia exposes a standard Model Context Protocol endpoint at `/mcp` supporti
 
 1.  **`search_events`** *(Enabled if Acta tables are present)*
     *   Find historical events around given coordinates, radius, and year.
-    *   *Parameters:* `latitude` (number), `longitude` (number), `radius` (number, default: 50), `year` (int), `limit` (int, default: 20).
+    *   *Parameters:* `latitude` (number, required), `longitude` (number, required), `radius` (number, default: 50), `year` (int), `limit` (int, default: 20).
 2.  **`search_knowledge`** *(Enabled if Search modes are available)*
     *   Perform lexical, entity label, semantic, hybrid, or media search over Wikipedia articles, Wikidata entities, and media archives.
-    *   *Parameters:* `query` (string), `mode` (string: `"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`, or `"media"` depending on active capabilities; defaults to the first active mode), `limit` (int, default: 10).
-3.  **`get_article`** *(Enabled if Lexical or Acta tables are present)*
+    *   *Parameters:* `query` (string, required), `mode` (string: `"hybrid"`, `"entity"`, `"lexical"`, `"semantic"`, or `"media"` depending on active capabilities; defaults to the first active mode), `limit` (int, default: 10).
+3.  **`get_article`** *(Enabled if Lexical or Semantic capabilities are active)*
     *   Retrieve full Wikipedia article sections by Wikipedia article ID or Wikidata QID integer.
     *   *Parameters:* `id` (int, optional), `article_id` (int, optional), `entity_id` (int, optional).
-4.  **`search_media`** *(Enabled if Media tables are present)*
+4.  **`get_section`** *(Enabled if Lexical or Semantic capabilities are active)*
+    *   Retrieve a single article section by its section ID.
+    *   *Parameters:* `id` (int, required).
+5.  **`get_sections`** *(Enabled if Lexical or Semantic capabilities are active)*
+    *   List all sections of an article by article ID.
+    *   *Parameters:* `id` (int, required).
+6.  **`search_media`** *(Enabled if Media tables are present)*
     *   Search media items (books, scores) by title or author.
-    *   *Parameters:* `query` (string), `limit` (int, default: 20).
-5.  **`get_media`** *(Enabled if Media tables are present)*
+    *   *Parameters:* `query` (string, required), `limit` (int, default: 20).
+7.  **`get_media`** *(Enabled if Media tables are present)*
     *   Retrieve media content (e.g. book or score) by media ID with optional offset and length.
-    *   *Parameters:* `id` (int), `offset` (int, optional), `length` (int, optional).
-6.  **`get_map_config`** *(Enabled if Map tiles are present)*
+    *   *Parameters:* `id` (int, required), `offset` (int, optional), `length` (int, optional).
+8.  **`get_map_config`** *(Enabled if Map tiles are present)*
     *   Retrieve default center coordinates and min/max available zoom levels.
     *   *Parameters:* None.
-7.  **`get_map_centroids`** *(Enabled if Map tiles are present)*
+9.  **`get_map_centroids`** *(Enabled if Map tiles are present)*
     *   Retrieve centroids, bounding boxes, and metadata of vector map features (roads, buildings, water, places, POIs) within a radius.
-    *   *Parameters:* `latitude` (number), `longitude` (number), `radius` (number, default: 1000), `zoom` (int), `limit` (int, default: 50).
-8.  **`get_map_feature`** *(Enabled if Map tiles are present)*
+    *   *Parameters:* `latitude` (number, required), `longitude` (number, required), `radius` (number, default: 1000), `zoom` (int), `limit` (int, default: 50).
+10. **`get_map_feature`** *(Enabled if Map tiles are present)*
     *   Retrieve a specific map feature with its full geometry coordinates and properties by ID around a given location.
-    *   *Parameters:* `id` (string), `latitude` (number), `longitude` (number), `radius` (number, default: 1000), `zoom` (int).
+    *   *Parameters:* `id` (string, required), `latitude` (number, required), `longitude` (number, required), `radius` (number, default: 1000), `zoom` (int).
+11. **`math_calc`** *(Always enabled)*
+    *   Evaluate a basic math operation (`add`, `sub`, `mul`, `div`, `sqrt`, `exp`, `log`, `pow`, `abs`, `min`, `max`, `round`, `floor`, `ceil`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`).
+    *   *Parameters:* `operation` (string, required), `a` (number, optional), `b` (number, optional).
+12. **`distance`** *(Always enabled)*
+    *   Compute the great-circle distance in kilometers between two points using the haversine formula.
+    *   *Parameters:* `lat1` (number, required), `lon1` (number, required), `lat2` (number, required), `lon2` (number, required).
 
 ---
 
