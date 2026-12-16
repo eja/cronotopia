@@ -427,7 +427,7 @@ type sampleCoord struct {
 }
 
 func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, arc, workers int) error {
-	slog.Debug("Reading ETOPO GeoTIFF", "path", filePath)
+	slog.Info("Reading ETOPO GeoTIFF", "path", filePath)
 	start := time.Now()
 
 	grid, err := loadETOPO(filePath)
@@ -435,7 +435,7 @@ func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, arc, workers int) 
 		return fmt.Errorf("failed to load etopo geotiff: %w", err)
 	}
 
-	slog.Debug("ETOPO generating smooth interpolated tiles", "width", grid.width, "height", grid.height, "duration", time.Since(start).Round(time.Millisecond).String(), "zoom", maxZoom)
+	slog.Info("ETOPO generating smooth interpolated tiles", "width", grid.width, "height", grid.height, "duration", time.Since(start).Round(time.Millisecond).String(), "zoom", maxZoom)
 
 	if err := InitElevationSchema(conn); err != nil {
 		return err
@@ -586,9 +586,9 @@ func ImportETOPO(conn *sqlite.Conn, filePath string, maxZoom, arc, workers int) 
 		if txErr != nil {
 			return txErr
 		}
-		slog.Debug("ETOPO zoom level complete", "zoom", z, "tiles", nTiles*nTiles)
+		slog.Info("ETOPO zoom level complete", "zoom", z, "tiles", nTiles*nTiles)
 	}
 
-	slog.Debug("ETOPO import complete", "duration", time.Since(start).Round(time.Second).String())
+	slog.Info("ETOPO import complete", "duration", time.Since(start).Round(time.Second).String())
 	return nil
 }

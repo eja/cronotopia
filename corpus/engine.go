@@ -382,7 +382,7 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		return err
 	}
 	total := len(pendingSectionIDs)
-	slog.Debug("Processing embeddings", "sections", total)
+	slog.Info("Processing embeddings", "sections", total)
 	if total == 0 {
 		return nil
 	}
@@ -444,7 +444,7 @@ func (e *Engine) ProcessEmbeddings(pool *sqlitex.Pool) error {
 		if commitErr != nil {
 			slog.Error("Transaction commit error", "error", commitErr)
 		}
-		slog.Debug("Embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
+		slog.Info("Embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
 	}
 	if e.config.Ann {
 		return e.ProcessANN(conn)
@@ -581,7 +581,7 @@ func (e *Engine) buildANNIndex(conn *sqlite.Conn, items []annItem, size int) err
 			})
 		}
 	}
-	slog.Debug("ANN indexing complete", "centroids", k, "chunks", chunkID)
+	slog.Info("ANN indexing complete", "centroids", k, "chunks", chunkID)
 	return nil
 }
 
@@ -752,7 +752,7 @@ func (e *Engine) bootstrapANN(conn *sqlite.Conn, size int, secSchema, artSchema 
 		},
 	})
 	total := len(sectionIDs)
-	slog.Debug("Bootstrapping ANN (no centroids found)", "total", total)
+	slog.Info("Bootstrapping ANN (no centroids found)", "total", total)
 	if total == 0 {
 		return nil
 	}
@@ -798,7 +798,7 @@ func (e *Engine) bootstrapANN(conn *sqlite.Conn, size int, secSchema, artSchema 
 			l2Norm(cut)
 			items = append(items, annItem{id: item.id, emb: cut})
 		}
-		slog.Debug("ANN bootstrap embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0))
+		slog.Info("ANN bootstrap embedding progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0))
 	}
 	return e.buildANNIndex(conn, items, size)
 }
@@ -865,7 +865,7 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 		return fmt.Errorf("failed to find pending sections: %w", err)
 	}
 	total := len(pendingSectionIDs)
-	slog.Debug("Syncing ANN (skipping full vectors)...", "total", total)
+	slog.Info("Syncing ANN (skipping full vectors)...", "total", total)
 	if total == 0 {
 		return nil
 	}
@@ -993,8 +993,8 @@ func (e *Engine) SyncANN(pool *sqlitex.Pool) error {
 		if commitErr != nil {
 			slog.Error("Transaction commit error", "error", commitErr)
 		}
-		slog.Debug("ANN sync progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
+		slog.Info("ANN sync progress", "step", end, "total", total, "pct", int(float64(end)/float64(total)*100.0), "done", inserted)
 	}
-	slog.Debug("ANN sync complete", "total", total)
+	slog.Info("ANN sync complete", "total", total)
 	return nil
 }

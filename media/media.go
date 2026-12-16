@@ -160,7 +160,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 		return fmt.Errorf("source database does not contain media table")
 	}
 
-	slog.Debug("Media import started", "src", srcPath)
+	slog.Info("Media import started", "src", srcPath)
 	start := time.Now()
 
 	stmtInsert := targetConn.Prep(`
@@ -214,7 +214,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 				if err != nil {
 					return fmt.Errorf("transaction reopen error: %w", err)
 				}
-				slog.Debug("Media batch imported", "count", count)
+				slog.Info("Media batch imported", "count", count)
 			}
 			return nil
 		},
@@ -230,7 +230,7 @@ func Import(targetConn *sqlite.Conn, srcPath string) error {
 		return fmt.Errorf("final commit error: %w", finalCommitErr)
 	}
 
-	slog.Debug("Media import completed", "total", count, "duration", time.Since(start).Round(time.Millisecond).String())
+	slog.Info("Media import completed", "total", count, "duration", time.Since(start).Round(time.Millisecond).String())
 	return nil
 }
 
@@ -276,6 +276,5 @@ func Search(conn *sqlite.Conn, schema string, query string, limit int) ([]Item, 
 		slog.Error("search", append(attrs, slog.String("error", err.Error()))...)
 		return nil, err
 	}
-	slog.Debug("search", attrs...)
 	return items, nil
 }

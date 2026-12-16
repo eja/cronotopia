@@ -87,7 +87,7 @@ func ImportGGUFReader(conn *sqlite.Conn, r ReadSeekReaderAt) error {
 	defer endTx(&err)
 
 	totalTensors := len(parser.Tensors)
-	slog.Debug("GGUF importing tensors into database", "count", totalTensors)
+	slog.Info("GGUF importing tensors into database", "count", totalTensors)
 
 	idx := 0
 	nextMilestone := 10
@@ -95,7 +95,7 @@ func ImportGGUFReader(conn *sqlite.Conn, r ReadSeekReaderAt) error {
 		idx++
 
 		if ti.Name == "output.weight" {
-			slog.Debug("GGUF skipping unused generative tensor", "name", ti.Name)
+			slog.Info("GGUF skipping unused generative tensor", "name", ti.Name)
 			continue
 		}
 
@@ -131,7 +131,7 @@ func ImportGGUFReader(conn *sqlite.Conn, r ReadSeekReaderAt) error {
 		if totalTensors > 0 {
 			pct := idx * 100 / totalTensors
 			if pct >= nextMilestone && nextMilestone <= 100 {
-				slog.Debug("GGUF tensor import progress", "pct", nextMilestone)
+				slog.Info("GGUF tensor import progress", "pct", nextMilestone)
 				nextMilestone = (pct/10)*10 + 10
 			}
 		}

@@ -115,7 +115,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 	curArtID := nextBatchBase(maxArtID)
 	curSecID := nextBatchBase(maxSecID)
 
-	slog.Debug("Corpus import ID baselines", "articleId", curArtID, "sectionId", curSecID)
+	slog.Info("Corpus import ID baselines", "articleId", curArtID, "sectionId", curSecID)
 
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 1024*1024)
@@ -166,6 +166,11 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 				curSecID = sec.ID + 1
 			}
 
+			secTitle := sec.Title
+			if strings.TrimSpace(secTitle) == "" {
+				secTitle = art.Title
+			}
+
 			err = sqlitex.Execute(conn, `
 				INSERT INTO sections (id, article_id, title, content)
 				VALUES (?, ?, ?, ?)
@@ -174,7 +179,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 					title = excluded.title,
 					content = excluded.content
 			`, &sqlitex.ExecOptions{
-				Args: []any{sec.ID, art.ID, sec.Title, sec.Content},
+				Args: []any{sec.ID, art.ID, secTitle, sec.Content},
 			})
 			if err != nil {
 				endTx(&err)
@@ -185,7 +190,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 				INSERT INTO section_search (rowid, title, content)
 				VALUES (?, ?, ?)
 			`, &sqlitex.ExecOptions{
-				Args: []any{sec.ID, sec.Title, sec.Content},
+				Args: []any{sec.ID, secTitle, sec.Content},
 			})
 			if err != nil {
 				endTx(&err)
@@ -200,7 +205,7 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 				return txErr
 			}
 			endTx = sqlitex.Transaction(conn)
-			slog.Debug("Corpus imported and indexed articles", "count", count)
+			slog.Info("Corpus imported and indexed articles", "count", count)
 		}
 	}
 
@@ -214,6 +219,6 @@ func ImportCorpusReader(conn *sqlite.Conn, r io.Reader) error {
 		return txErr
 	}
 
-	slog.Debug("Corpus import complete", "total", count)
+	slog.Info("Corpus import complete", "total", count)
 	return nil
 }

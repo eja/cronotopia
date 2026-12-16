@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -76,6 +77,10 @@ func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([
 	if limit <= 0 {
 		limit = 10
 	}
+
+	cleanQuery := strings.TrimSpace(searchQuery)
+	candLimit := max(limit*15, 200)
+
 	sqlQuery := fmt.Sprintf(`
 		SELECT
 			COALESCE(a.entity_id, 0),
@@ -83,8 +88,13 @@ func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([
 			COALESCE(a.id, 0),
 			s.content,
 			snippet(section_search, 1, '<mark>', '</mark>', '...', 32) as snippet,
-			bm25(section_search) as power,
-			s.id
+			(
+				bm25(section_search, 10.0, 1.0)
+				* (CASE WHEN LOWER(COALESCE(a.title, s.title)) = LOWER(?) THEN 2.0 ELSE 1.0 END)
+				/ ((1.0 + 0.2 * COALESCE(s.pow, 0)) * (1.0 + 0.02 * LENGTH(COALESCE(a.title, s.title))))
+			) as power,
+			s.id,
+			COALESCE(s.pow, 0)
 		FROM %s.section_search
 		JOIN %s.sections s ON section_search.rowid = s.id
 		LEFT JOIN %s.articles a ON s.article_id = a.id
@@ -92,9 +102,21 @@ func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([
 		ORDER BY power ASC
 		LIMIT ?
 	`, ftsSchema, secSchema, artSchema)
-	var results []SectionMatch
+
+	type candidate struct {
+		match    SectionMatch
+		rawPower float64
+		adjPower float64
+		pow      int
+	}
+
+	var candidates []candidate
+	var articleIDs []int
+	seenEntity := make(map[int]bool)
+	seenArticle := make(map[int]bool)
+
 	err := sqlitex.Execute(conn, sqlQuery, &sqlitex.ExecOptions{
-		Args: []any{sanitized, limit},
+		Args: []any{cleanQuery, sanitized, candLimit},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			res := SectionMatch{
 				EntityID:  int(stmt.ColumnInt64(0)),
@@ -102,18 +124,96 @@ func SearchLexicalWithStats(conn *sqlite.Conn, searchQuery string, limit int) ([
 				ArticleID: int(stmt.ColumnInt64(2)),
 				Content:   stmt.ColumnText(3),
 				Snippet:   stmt.ColumnText(4),
-				Score:     NormalizeBM25(stmt.ColumnFloat(5)),
 				SectionID: int(stmt.ColumnInt64(6)),
 			}
 			if res.Snippet == "" {
 				res.Snippet = Snippet(res.Content, 160)
 			}
-			results = append(results, res)
+
+			dedupKey := res.EntityID
+			if dedupKey == 0 {
+				dedupKey = -res.ArticleID
+			}
+			if dedupKey == 0 {
+				dedupKey = -res.SectionID
+			}
+			if seenEntity[dedupKey] {
+				return nil
+			}
+			seenEntity[dedupKey] = true
+
+			if res.ArticleID > 0 && !seenArticle[res.ArticleID] {
+				seenArticle[res.ArticleID] = true
+				articleIDs = append(articleIDs, res.ArticleID)
+			}
+
+			candidates = append(candidates, candidate{
+				match:    res,
+				rawPower: stmt.ColumnFloat(5),
+				pow:      int(stmt.ColumnInt64(7)),
+			})
 			return nil
 		},
 	})
 	if err != nil {
 		return nil, time.Since(start), err
+	}
+	if len(candidates) == 0 {
+		return nil, time.Since(start), nil
+	}
+
+	articleChars := make(map[int]int64, len(articleIDs))
+	for i := 0; i < len(articleIDs); i += 500 {
+		end := min(i+500, len(articleIDs))
+		chunk := articleIDs[i:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for idx, id := range chunk {
+			placeholders[idx] = "?"
+			args[idx] = id
+		}
+		lenQuery := fmt.Sprintf(`
+			SELECT article_id, COALESCE(SUM(LENGTH(content)), 0)
+			FROM %s.sections
+			WHERE article_id IN (%s)
+			GROUP BY article_id
+		`, secSchema, strings.Join(placeholders, ","))
+		if err := sqlitex.Execute(conn, lenQuery, &sqlitex.ExecOptions{
+			Args: args,
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				articleChars[int(stmt.ColumnInt64(0))] = stmt.ColumnInt64(1)
+				return nil
+			},
+		}); err != nil {
+			return nil, time.Since(start), err
+		}
+	}
+
+	for i := range candidates {
+		c := &candidates[i]
+		totalChars := articleChars[c.match.ArticleID]
+		if totalChars == 0 {
+			totalChars = int64(len(c.match.Content))
+		}
+		weight := math.Log1p(float64(totalChars) / 1000.0)
+		boost := 1.0 + 0.15*weight
+		if strings.EqualFold(c.match.Title, cleanQuery) {
+			boost += 0.25
+		}
+		c.adjPower = c.rawPower * boost
+		c.match.Score = NormalizeBM25(c.adjPower)
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].adjPower < candidates[j].adjPower
+	})
+
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+	results := make([]SectionMatch, len(candidates))
+	for i, c := range candidates {
+		results[i] = c.match
 	}
 	return results, time.Since(start), nil
 }

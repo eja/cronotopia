@@ -23,7 +23,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		return err
 	}
 
-	slog.Debug("Attaching Wikilite database", "path", srcDBPath)
+	slog.Info("Attaching Wikilite database", "path", srcDBPath)
 	err := sqlitex.Execute(conn, "ATTACH DATABASE ? AS wikilite", &sqlitex.ExecOptions{
 		Args: []any{srcDBPath},
 	})
@@ -53,7 +53,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		}
 	}()
 
-	slog.Debug("Wikilite importing configuration")
+	slog.Info("Wikilite importing configuration")
 	configKeys := []string{"model", "annSize", "modelPrefixSearch", "modelPrefixSave"}
 	for _, key := range configKeys {
 		_ = sqlitex.Execute(conn, `
@@ -62,7 +62,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		`, &sqlitex.ExecOptions{Args: []any{key}})
 	}
 
-	slog.Debug("Wikilite importing articles")
+	slog.Info("Wikilite importing articles")
 	err = sqlitex.Execute(conn, `
 		INSERT INTO main.articles (id, entity_id, title)
 		SELECT
@@ -79,7 +79,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		return fmt.Errorf("import articles error: %w", err)
 	}
 
-	slog.Debug("Wikilite importing sections")
+	slog.Info("Wikilite importing sections")
 	var hasPow bool
 	_ = sqlitex.Execute(conn, "PRAGMA wikilite.table_info(sections)", &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
@@ -90,7 +90,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		},
 	})
 
-	powCol := "pow"
+	powCol := "s.pow"
 	if !hasPow {
 		powCol = "0"
 	}
@@ -98,12 +98,13 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 	sectionsSQL := fmt.Sprintf(`
 		INSERT OR REPLACE INTO main.sections (id, article_id, title, content, pow)
 		SELECT 
-			id,
-			article_id,
-			title,
-			content,
+			s.id,
+			s.article_id,
+			COALESCE(NULLIF(s.title, ''), a.title, ''),
+			s.content,
 			%s
-		FROM wikilite.sections
+		FROM wikilite.sections s
+		LEFT JOIN wikilite.articles a ON s.article_id = a.id
 	`, powCol)
 
 	err = sqlitex.Execute(conn, sectionsSQL, nil)
@@ -111,7 +112,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		return fmt.Errorf("import sections error: %w", err)
 	}
 
-	slog.Debug("Wikilite importing vectors and ANN clusters")
+	slog.Info("Wikilite importing vectors and ANN clusters")
 	tables := []string{
 		"vectors",
 		"vectors_ann_chunks",
@@ -156,7 +157,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 		}
 	}
 
-	slog.Debug("Wikilite rebuilding full text search indexes (FTS5)")
+	slog.Info("Wikilite rebuilding full text search indexes (FTS5)")
 	err = sqlitex.Execute(conn, "INSERT INTO main.section_search(section_search) VALUES('rebuild')", nil)
 	if err != nil {
 		return fmt.Errorf("FTS5 section_search rebuild error: %w", err)
@@ -169,7 +170,7 @@ func ImportWikilite(pool *sqlitex.Pool, srcDBPath string) error {
 	}
 
 	if len(ggufBlob) > 0 {
-		slog.Debug("Wikilite importing embedded GGUF model", "size", len(ggufBlob))
+		slog.Info("Wikilite importing embedded GGUF model", "size", len(ggufBlob))
 		if err := ImportGGUFReader(conn, bytes.NewReader(ggufBlob)); err != nil {
 			return fmt.Errorf("import embedded gguf error: %w", err)
 		}

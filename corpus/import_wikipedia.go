@@ -55,7 +55,7 @@ type rawSection struct {
 }
 
 func ImportWikipedia(pool *sqlitex.Pool, src string) error {
-	slog.Debug("Starting Wikipedia Enterprise import", "path", src)
+	slog.Info("Starting Wikipedia Enterprise import", "path", src)
 
 	schemaConn := pool.Get(context.Background())
 	if schemaConn == nil {
@@ -114,7 +114,7 @@ func ImportWikipedia(pool *sqlitex.Pool, src string) error {
 				slog.Error("Wikipedia processing error", "name", header.Name, "error", err)
 			}
 			if totalSize > 0 {
-				slog.Debug("Wikipedia processing", "name", header.Name, "pct", int(float64(bytesRead)/float64(totalSize)*100.0))
+				slog.Info("Wikipedia processing", "name", header.Name, "pct", int(float64(bytesRead)/float64(totalSize)*100.0))
 			}
 		}
 	}
@@ -123,14 +123,14 @@ func ImportWikipedia(pool *sqlitex.Pool, src string) error {
 		baseCloser.Close()
 	}
 
-	slog.Debug("Wikipedia populating section full text search index (FTS5)")
+	slog.Info("Wikipedia populating section full text search index (FTS5)")
 	conn := pool.Get(context.Background())
 	if conn != nil {
 		_ = sqlitex.Execute(conn, "INSERT INTO section_search(section_search) VALUES('rebuild')", nil)
 		pool.Put(conn)
 	}
 
-	slog.Debug("Wikipedia import finished")
+	slog.Info("Wikipedia import finished")
 	return nil
 }
 
@@ -177,12 +177,13 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 		switch {
 		case art.ArticleBody.HTML != "":
 			if doc, err := html.Parse(strings.NewReader(art.ArticleBody.HTML)); err == nil {
-				sections = extractHTMLSections(doc)
+				sections = extractHTMLSections(doc, art.Name)
 			}
 		case len(art.Sections) > 0:
-			sections = extractStructuredSections(art.Sections)
+			sections = extractStructuredSections(art.Sections, art.Name)
 		case abstract != "":
 			sections = []rawSection{{
+				title:   art.Name,
 				content: abstract,
 			}}
 		}
@@ -204,9 +205,9 @@ func processWikipediaJSONL(pool *sqlitex.Pool, r io.Reader) error {
 	return nil
 }
 
-func extractStructuredSections(parts []structuredPart) []rawSection {
+func extractStructuredSections(parts []structuredPart, articleTitle string) []rawSection {
 	var sections []rawSection
-	var currentTitle string
+	currentTitle := articleTitle
 	var currentPow int
 	var currentTexts []string
 
@@ -228,7 +229,7 @@ func extractStructuredSections(parts []structuredPart) []rawSection {
 			case "section":
 				flush()
 				if depth == 0 && n.Name == "Abstract" {
-					currentTitle = ""
+					currentTitle = articleTitle
 					currentPow = 0
 				} else {
 					currentTitle = n.Name
@@ -257,9 +258,9 @@ func extractStructuredSections(parts []structuredPart) []rawSection {
 	return sections
 }
 
-func extractHTMLSections(node *html.Node) []rawSection {
+func extractHTMLSections(node *html.Node, articleTitle string) []rawSection {
 	var sections []rawSection
-	var currentTitle string
+	currentTitle := articleTitle
 	var currentPow int
 	var currentTexts []string
 

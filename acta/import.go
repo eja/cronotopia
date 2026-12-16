@@ -209,12 +209,12 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 		return nil
 	}
 
-	slog.Debug("Pruning invalid coordinates and unlabelled entities")
+	slog.Info("Pruning invalid coordinates and unlabelled entities")
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places WHERE latitude < -90.0 OR latitude > 90.0 OR longitude < -180.0 OR longitude > 180.0", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places WHERE entity_id NOT IN (SELECT id FROM entities WHERE title IS NOT NULL AND title != '')", nil)
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_times WHERE entity_id NOT IN (SELECT id FROM entities WHERE title IS NOT NULL AND title != '')", nil)
 
-	slog.Debug("Populating R*Tree spatial index")
+	slog.Info("Populating R*Tree spatial index")
 	_ = sqlitex.Execute(conn, "DELETE FROM entity_places_rtree", nil)
 	err := sqlitex.Execute(conn, `
 		INSERT INTO entity_places_rtree (id, min_lat, max_lat, min_lon, max_lon)
@@ -225,7 +225,7 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 		return fmt.Errorf("failed to populate rtree: %w", err)
 	}
 
-	slog.Debug("Building entity title full text search index (FTS5)")
+	slog.Info("Building entity title full text search index (FTS5)")
 	err = sqlitex.Execute(conn, "INSERT INTO entity_label_search(entity_label_search) VALUES('rebuild')", nil)
 	if err != nil {
 		return fmt.Errorf("failed to rebuild entity_label_search: %w", err)
@@ -235,7 +235,7 @@ func PostProcessWikidata(conn *sqlite.Conn) error {
 }
 
 func ImportWikidata(conn *sqlite.Conn, src string, workers int) error {
-	slog.Debug("Starting Wikidata import")
+	slog.Info("Starting Wikidata import")
 
 	if err := InitSchema(conn); err != nil {
 		return fmt.Errorf("schema init error: %w", err)
@@ -264,11 +264,11 @@ func ImportWikidata(conn *sqlite.Conn, src string, workers int) error {
 	close(dataChan)
 	wg.Wait()
 
-	slog.Debug("Running post-processing")
+	slog.Info("Running post-processing")
 	if err := PostProcessWikidata(conn); err != nil {
 		slog.Error("Post process failed", "error", err)
 	}
-	slog.Debug("Wikidata import finished")
+	slog.Info("Wikidata import finished")
 	return nil
 }
 
@@ -439,7 +439,7 @@ func parseWikidataStream(r io.Reader, out chan<- ExtractedData, totalSize int64,
 					if totalSize > 0 && *bytesRead > 0 {
 						pct = int(float64(*bytesRead) / float64(totalSize) * 100)
 					}
-					slog.Debug("Progress", "pct", pct, "count", count, "duration", elapsed.Round(time.Millisecond).String())
+					slog.Info("Progress", "pct", pct, "count", count, "duration", elapsed.Round(time.Millisecond).String())
 				}
 			}
 		}

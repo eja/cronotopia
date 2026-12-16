@@ -68,7 +68,7 @@ func CompressDB(srcPath, dstPath string, workers int) error {
 	}
 
 	start := time.Now()
-	slog.Debug("DB compression started", "src", srcPath, "srcSize", srcStat.Size(), "dst", dstPath, "workers", workers)
+	slog.Info("DB compression started", "src", srcPath, "srcSize", srcStat.Size(), "dst", dstPath, "workers", workers)
 
 	var readBytes int64
 	var nextMilestone int64 = 10
@@ -81,7 +81,7 @@ func CompressDB(srcPath, dstPath string, workers int) error {
 			if srcStat.Size() > 0 {
 				pct := (cur * 100) / srcStat.Size()
 				if pct >= nextMilestone && nextMilestone <= 100 {
-					slog.Debug("DB compression progress", "pct", nextMilestone, "curMB", cur/(1024*1024), "totalMB", srcStat.Size()/(1024*1024))
+					slog.Info("DB compression progress", "pct", nextMilestone, "curMB", cur/(1024*1024), "totalMB", srcStat.Size()/(1024*1024))
 					nextMilestone = (pct/10)*10 + 10
 				}
 			}
@@ -108,7 +108,7 @@ func CompressDB(srcPath, dstPath string, workers int) error {
 	}
 
 	elapsed := time.Since(start)
-	slog.Debug("DB compression completed", "src", srcPath, "dst", dstPath, "duration", elapsed.Round(time.Millisecond).String(), "srcSize", srcStat.Size(), "dstSize", dstStat.Size(), "ratio", math.Round(ratio*1000)/1000)
+	slog.Info("DB compression completed", "src", srcPath, "dst", dstPath, "duration", elapsed.Round(time.Millisecond).String(), "srcSize", srcStat.Size(), "dstSize", dstStat.Size(), "ratio", math.Round(ratio*1000)/1000)
 
 	return nil
 }
@@ -143,7 +143,7 @@ func DecompressDB(srcPath, dstPath string) error {
 	defer dec.Close()
 
 	start := time.Now()
-	slog.Debug("DB decompression started", "src", srcPath, "srcSize", srcStat.Size(), "dst", dstPath)
+	slog.Info("DB decompression started", "src", srcPath, "srcSize", srcStat.Size(), "dst", dstPath)
 
 	buf := make([]byte, 1024*1024)
 	var written int64
@@ -161,7 +161,7 @@ func DecompressDB(srcPath, dstPath string) error {
 			if srcStat.Size() > 0 {
 				pct := int(cr.n * 100 / srcStat.Size())
 				if pct >= nextMilestone && nextMilestone <= 100 {
-					slog.Debug("DB decompression progress", "pct", nextMilestone, "curMB", written/(1024*1024))
+					slog.Info("DB decompression progress", "pct", nextMilestone, "curMB", written/(1024*1024))
 					nextMilestone = (pct/10)*10 + 10
 				}
 			}
@@ -175,6 +175,6 @@ func DecompressDB(srcPath, dstPath string) error {
 	}
 
 	elapsed := time.Since(start)
-	slog.Debug("DB decompression completed", "duration", elapsed.Round(time.Millisecond).String(), "size", written)
+	slog.Info("DB decompression completed", "duration", elapsed.Round(time.Millisecond).String(), "size", written)
 	return nil
 }

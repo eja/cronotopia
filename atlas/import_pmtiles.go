@@ -305,7 +305,7 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 		return err
 	}
 
-	slog.Debug("PMTiles parsed", "minZoom", header.minZoom, "maxZoom", header.maxZoom, "clustered", header.clustered)
+	slog.Info("PMTiles parsed", "minZoom", header.minZoom, "maxZoom", header.maxZoom, "clustered", header.clustered)
 
 	if err := InitMapSchema(conn); err != nil {
 		return err
@@ -411,7 +411,7 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 	if effMaxZoom >= int(header.maxZoom) && header.numAddressedTiles > 0 {
 		totalTargetCoords = int64(header.numAddressedTiles)
 	} else {
-		slog.Debug("PMTiles pre-calculating total coordinates")
+		slog.Info("PMTiles pre-calculating total coordinates")
 		if c, err := countCoordinatesInDirs(reader, header, maxTileID); err == nil {
 			totalTargetCoords = c
 		}
@@ -504,9 +504,9 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 					coordsInBatch = 0
 					if totalTargetCoords > 0 {
 						pct := int(float64(totalCoords) / float64(totalTargetCoords) * 100.0)
-						slog.Debug("PMTiles imported", "current", totalCoords, "total", totalTargetCoords, "pct", pct, "blobs", uniqueBlobs)
+						slog.Info("PMTiles imported", "current", totalCoords, "total", totalTargetCoords, "pct", pct, "blobs", uniqueBlobs)
 					} else {
-						slog.Debug("PMTiles imported", "current", totalCoords, "blobs", uniqueBlobs)
+						slog.Info("PMTiles imported", "current", totalCoords, "blobs", uniqueBlobs)
 					}
 				}
 			}
@@ -529,6 +529,6 @@ func ImportPMTiles(conn *sqlite.Conn, srcPMTilesPath string, maxZoom int) error 
 		return fmt.Errorf("final commit error: %w", commitErr)
 	}
 
-	slog.Debug("PMTiles import complete", "maxZoom", maxZoom, "total", totalCoords, "blobs", uniqueBlobs, "duration", time.Since(startTime).Round(time.Second).String())
+	slog.Info("PMTiles import complete", "maxZoom", maxZoom, "total", totalCoords, "blobs", uniqueBlobs, "duration", time.Since(startTime).Round(time.Second).String())
 	return nil
 }
