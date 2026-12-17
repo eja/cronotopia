@@ -58,6 +58,7 @@ async function openArticle(entityId, articleId) {
 
         let html = '';
         if (art.sections && art.sections.length > 0) {
+            art.sections[0].title = "";
             art.sections.forEach(s => {
                 if (s.title) html += `<h5 class="mt-3 border-bottom pb-1">${s.title}</h5>`;
                 html += `<p style="white-space: pre-line;">${s.content}</p>`;
@@ -379,6 +380,8 @@ function renderResults(items) {
                 const title = titleLink.getAttribute('data-title');
                 if (mode === 'score') {
                     openScore(mediaId, title);
+                } else if (mode === 'image') {
+                    openImage(mediaId, title);
                 } else {
                     openBook(mediaId, title, length);
                 }

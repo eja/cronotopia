@@ -393,8 +393,8 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	switch mode {
 	case "score":
 		contentType = "application/vnd.recordare.musicxml+xml; charset=utf-8"
-	case "book":
-		contentType = "text/plain; charset=utf-8"
+	case "image":
+		contentType = "image/webp"
 	}
 	w.Header().Set("Content-Type", contentType)
 

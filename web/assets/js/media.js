@@ -171,3 +171,37 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 });
+
+function openImage(mediaId, title) {
+    const titleEl = document.getElementById('articleModalTitle');
+    const bodyEl = document.getElementById('articleModalBody');
+    const paginationEl = document.getElementById('articleModalPagination');
+
+    paginationEl.style.setProperty('display', 'none', 'important');
+    currentBook = null;
+
+    titleEl.textContent = title || 'Image';
+    bodyEl.innerHTML = '<div class="text-center py-5"><div class="spinner-border text-primary" role="status"></div></div>';
+    const loaderEl = bodyEl.firstElementChild;
+    setModalVisible(true);
+
+    const img = document.createElement('img');
+    img.alt = title || 'Image';
+    img.className = 'img-fluid d-block mx-auto rounded';
+
+    img.onload = () => {
+        if (!loaderEl.isConnected) return;
+        bodyEl.innerHTML = '';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'text-center';
+        wrapper.appendChild(img);
+        bodyEl.appendChild(wrapper);
+    };
+
+    img.onerror = () => {
+        if (!loaderEl.isConnected) return;
+        bodyEl.innerHTML = '<div class="alert alert-danger">Could not load image.</div>';
+    };
+
+    img.src = `/api/media?id=${encodeURIComponent(mediaId)}`;
+}

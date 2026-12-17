@@ -25,7 +25,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.12.16"
+	Version = "8.12.17"
 )
 
 var (
