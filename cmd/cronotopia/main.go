@@ -25,7 +25,7 @@ import (
 
 const (
 	Name    = "Cronotopia"
-	Version = "8.12.17"
+	Version = "8.12.18"
 )
 
 var (
@@ -39,6 +39,7 @@ func main() {
 	flag.BoolVar(&options.dbShell, "db-shell", false, "Start interactive SQLite shell")
 	flag.BoolVar(&options.compress, "compress", false, "Compress database (-db) to seekable zstd")
 	flag.BoolVar(&options.decompress, "decompress", false, "Decompress database (-db) from seekable zstd")
+	flag.StringVar(&options.merge, "merge", "", "Merge existing SQLite or seekable zstd database into target database (-db)")
 	flag.StringVar(&options.corpusImport, "import-corpus", "", "Append pre-structured corpus from JSON Lines file (.jsonl, .gz, .bz2)")
 	flag.StringVar(&options.wikidataImport, "import-wikidata", "", "Wikidata dump URL or file (.json, .gz, .bz2)")
 	flag.StringVar(&options.wikipediaImport, "import-wikipedia", "", "Wikipedia Enterprise HTML dump URL or tar.gz file")
@@ -117,6 +118,7 @@ func main() {
 	}
 
 	readOnly := !options.aiSync && !options.aiAnnSync &&
+		options.merge == "" &&
 		options.corpusImport == "" &&
 		options.wikipediaImport == "" &&
 		options.wikidataImport == "" &&
@@ -139,6 +141,20 @@ func main() {
 		}
 		defer handler.Pool.Put(conn)
 		return fn(conn)
+	}
+
+	if options.merge != "" {
+		if len(options.dbPath) > 1 {
+			log.Fatalf("Merge error: -merge cannot be used with multiple -db paths")
+		}
+		err := withConn(func(conn *sqlite.Conn) error {
+			return vfs.MergeDB(conn, options.merge)
+		})
+		if err != nil {
+			log.Fatalf("Merge error: %v", err)
+		}
+		slog.Info("Database merge completed successfully")
+		return
 	}
 
 	if options.ggufImport != "" {

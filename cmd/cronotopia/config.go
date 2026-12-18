@@ -28,6 +28,7 @@ type Config struct {
 	dbShell             bool
 	compress            bool
 	decompress          bool
+	merge               string
 	logLevel            int
 	logFile             string
 	webHost             string
